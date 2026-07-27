@@ -16,7 +16,7 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "lib\OpenPicTools.ps1")
 
 $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
-$OpenPic = Join-Path $RepoRoot "build-mpi\bin\Release\open-pic.exe"
+$OpenPic = Join-Path $RepoRoot "build-mpi\bin\Release\open-pic_mpi.exe"
 $MpiExec = "C:\Program Files\Microsoft MPI\Bin\mpiexec.exe"
 $Compare = Join-Path $RepoRoot "tools\Compare-GridOutputs.ps1"
 
