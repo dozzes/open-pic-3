@@ -97,7 +97,12 @@ function P.run(opts)
     pic_parameters.save_time_steps  = 10      -- save data every 10 steps
     pic_parameters.dens_cutoff      = 0.3 * backgr_dens  -- below this density -> skip physics
     pic_parameters.save_all_particles = false
-    pic_parameters.save_whole_grid    = false
+    -- Z=const planes through the cloud center are enough whenever the front is
+    -- axisymmetric about z. A case that tilts B (magnetic_field_shape =
+    -- "uniform_tilted") has its symmetry plane oblique to the mesh and cannot
+    -- be analysed from z-slices, so it asks for the full grid via
+    -- opts.save_whole_grid. Costly in disk space -- opt in deliberately.
+    pic_parameters.save_whole_grid    = opts.save_whole_grid or false
     pic_parameters.save_grid_x_plains = false -- save X=const planes?
     pic_parameters.save_grid_y_plains = false
     pic_parameters.save_grid_z_plains = true  -- save Z=const plane through cloud center

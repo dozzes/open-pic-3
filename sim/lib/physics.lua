@@ -193,10 +193,17 @@ function P.compute(opts)
     CFL_tau_Pe  = cold_electrons_enabled and math.huge or (0.5 * h / V_Pe)
 
     -- Choose the binding constraint; PSTD needs the extra spectral CFL.
+    -- opts.tau_factor scales the safety margin below the binding constraint.
+    -- It exists so that tau can be varied at FIXED h: every grid-refinement
+    -- scan changes h and tau together, which leaves the two effects entangled
+    -- (the strength of a resistive remedy is set by mu_eta ~ tau/h^2, not by
+    -- h alone). Defaults to 0.2, so cases that do not set it are unaffected.
+    -- Only values <= 0.2 are meaningful; larger ones violate the CFL bound.
+    local tau_factor = opts.tau_factor or 0.2
     if magnetic_field_alg == MagneticFieldAlg.PSTD then
-        tau = 0.2 * math.min(CFL_tau, PSTD_tau, Wci_tau, CFL_tau_loc, CFL_tau_Pe)
+        tau = tau_factor * math.min(CFL_tau, PSTD_tau, Wci_tau, CFL_tau_loc, CFL_tau_Pe)
     else
-        tau = 0.2 * math.min(CFL_tau, Wci_tau, CFL_tau_loc, CFL_tau_Pe)
+        tau = tau_factor * math.min(CFL_tau, Wci_tau, CFL_tau_loc, CFL_tau_Pe)
     end
 
     -- -----------------------------------------------------------------------

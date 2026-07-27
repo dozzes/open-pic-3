@@ -17,12 +17,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <complex>
 #include <string>
-#include <utility>
 #include <vector>
-
-#include "pocketfft_hdronly.h"
 
 #include <fmt/core.h>
 #include <omp.h>
@@ -176,125 +172,6 @@ void scatter_particle_snapshot(const Particle& particle, DensityGrid& grid)
 
 namespace {
 
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-struct HighLevelProfileStats
-{
-    std::vector<std::pair<std::string, double>> seconds_by_name;
-
-    void add(const std::string& name, double seconds)
-    {
-        for (auto& item : seconds_by_name) {
-            if (item.first == name) {
-                item.second += seconds;
-                return;
-            }
-        }
-        seconds_by_name.emplace_back(name, seconds);
-    }
-
-    void print() const
-    {
-        double total = 0.0;
-        for (const auto& item : seconds_by_name)
-            total += item.second;
-
-        fmt::print("simulation high-level timings\n");
-        for (const auto& item : seconds_by_name) {
-            const double pct = total > 0.0 ? (100.0 * item.second / total) : 0.0;
-            fmt::print("  {}={:.6f} ({:.1f}%)\n", item.first, item.second, pct);
-        }
-        fmt::print("  measured_total={:.6f}\n", total);
-    }
-};
-
-struct ParticlePhaseStats
-{
-    double can_move_seconds = 0.0;
-    double push_seconds     = 0.0;
-    double check_seconds    = 0.0;
-    double boundary_seconds = 0.0;
-    double scatter_seconds  = 0.0;
-
-    long iterations = 0;
-    long movable    = 0;
-    long pushed     = 0;
-    long scattered  = 0;
-    long removed    = 0;
-    long errors     = 0;
-};
-
-void print_particle_phase_stats(const std::string& group_name, const std::vector<ParticlePhaseStats>& stats)
-{
-    ParticlePhaseStats sum;
-    ParticlePhaseStats max_thread;
-    double max_thread_total_seconds = 0.0;
-
-    for (const auto& s : stats) {
-        const double thread_total_seconds =
-            s.can_move_seconds + s.push_seconds + s.check_seconds + s.boundary_seconds + s.scatter_seconds;
-
-        sum.can_move_seconds += s.can_move_seconds;
-        sum.push_seconds += s.push_seconds;
-        sum.check_seconds += s.check_seconds;
-        sum.boundary_seconds += s.boundary_seconds;
-        sum.scatter_seconds += s.scatter_seconds;
-        sum.iterations += s.iterations;
-        sum.movable += s.movable;
-        sum.pushed += s.pushed;
-        sum.scattered += s.scattered;
-        sum.removed += s.removed;
-        sum.errors += s.errors;
-
-        max_thread.can_move_seconds = std::max(max_thread.can_move_seconds, s.can_move_seconds);
-        max_thread.push_seconds = std::max(max_thread.push_seconds, s.push_seconds);
-        max_thread.check_seconds = std::max(max_thread.check_seconds, s.check_seconds);
-        max_thread.boundary_seconds = std::max(max_thread.boundary_seconds, s.boundary_seconds);
-        max_thread.scatter_seconds = std::max(max_thread.scatter_seconds, s.scatter_seconds);
-        max_thread_total_seconds = std::max(max_thread_total_seconds, thread_total_seconds);
-        max_thread.iterations = std::max(max_thread.iterations, s.iterations);
-        max_thread.scattered = std::max(max_thread.scattered, s.scattered);
-    }
-
-    const double total_phase_seconds =
-        sum.can_move_seconds + sum.push_seconds + sum.check_seconds + sum.boundary_seconds + sum.scatter_seconds;
-    const auto pct = [total_phase_seconds](double value) {
-        return total_phase_seconds > 0.0 ? (100.0 * value / total_phase_seconds) : 0.0;
-    };
-
-    fmt::print("particle phase timings [{}]\n", group_name);
-    fmt::print("  iterations={} movable={} pushed={} scattered={} removed={} errors={}\n",
-               sum.iterations,
-               sum.movable,
-               sum.pushed,
-               sum.scattered,
-               sum.removed,
-               sum.errors);
-    fmt::print("  summed thread seconds: can_move={:.6f} ({:.1f}%) push={:.6f} ({:.1f}%) check={:.6f} ({:.1f}%) "
-               "boundary={:.6f} ({:.1f}%) scatter={:.6f} ({:.1f}%) total={:.6f}\n",
-               sum.can_move_seconds,
-               pct(sum.can_move_seconds),
-               sum.push_seconds,
-               pct(sum.push_seconds),
-               sum.check_seconds,
-               pct(sum.check_seconds),
-               sum.boundary_seconds,
-               pct(sum.boundary_seconds),
-               sum.scatter_seconds,
-               pct(sum.scatter_seconds),
-               total_phase_seconds);
-    fmt::print("  max thread seconds:    can_move={:.6f} push={:.6f} check={:.6f} boundary={:.6f} scatter={:.6f} total={:.6f}; "
-               "max_iterations={} max_scattered={}\n",
-               max_thread.can_move_seconds,
-               max_thread.push_seconds,
-               max_thread.check_seconds,
-               max_thread.boundary_seconds,
-               max_thread.scatter_seconds,
-               max_thread_total_seconds,
-               max_thread.iterations,
-               max_thread.scattered);
-}
-#endif
-
 void log_error(const char* msg)
 {
     const int         tid           = omp_get_thread_num();
@@ -352,7 +229,7 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
     print_tm("move_particles_half_time: ", group_name);
     const size_t inactive_before_cleanup = particles.inactive_count();
     const size_t compacted               = particles.remove_inactives();
-    if (should_print_tm() && (inactive_before_cleanup != 0 || compacted != 0)) {
+    if (inactive_before_cleanup != 0 || compacted != 0) {
         std::cout << "  particles inactive before cleanup [" << group_name << "]: pending=" << inactive_before_cleanup
                   << " remove_inactives=" << compacted << " slots=" << particles.size() << std::endl;
     }
@@ -375,9 +252,6 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
 
     const index_t work_size = move_all ? static_cast<index_t>(particles_num) : static_cast<index_t>(group_indices.size());
     long err_count = 0;
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-    std::vector<ParticlePhaseStats> phase_stats(static_cast<size_t>(omp_get_max_threads()));
-#endif
 
     // Kinetic-energy accumulation is enabled only on save steps, so the hot
     // loop pays nothing on ordinary steps (see write_group_kinetic_energy).
@@ -400,9 +274,6 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
 #pragma omp parallel reduction(+ : err_count)
     {
         const int tid = omp_get_thread_num();
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-        ParticlePhaseStats& local_stats = phase_stats[static_cast<size_t>(tid)];
-#endif
         try {
 #ifdef OPENPIC_PARTICLE_STATIC_SCHEDULE
 #pragma omp for schedule(static) nowait
@@ -410,30 +281,10 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
 #pragma omp for schedule(guided) nowait
 #endif
             for (index_t i = 0; i < work_size; ++i) {
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                ++local_stats.iterations;
-#endif
                 const index_t p        = move_all ? i : group_indices[i];
                 Particle&     particle = particles[p];
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                double t0 = omp_get_wtime();
-#endif
-                const bool can_move = is_particle_can_move(particles, p, grid);
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                double t1 = omp_get_wtime();
-                local_stats.can_move_seconds += t1 - t0;
-#endif
-                if (can_move) {
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                    ++local_stats.movable;
-                    t0 = omp_get_wtime();
-#endif
+                if (is_particle_can_move(particles, p, grid)) {
                     push_particle(grid, particle);
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                    t1 = omp_get_wtime();
-                    local_stats.push_seconds += t1 - t0;
-                    ++local_stats.pushed;
-#endif
                     if (do_energy && particle.group_id >= 0
                         && static_cast<size_t>(particle.group_id) < energy_groups)
                         ke_by_thread[static_cast<size_t>(tid)][static_cast<size_t>(particle.group_id)] +=
@@ -441,32 +292,14 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
 
                     const DblVector dr = Config::tau_2() * particle.v;
 
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                    t0 = omp_get_wtime();
-#endif
-                    const bool move_ok = check_particle_move(particle, grid, dr);
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                    t1 = omp_get_wtime();
-                    local_stats.check_seconds += t1 - t0;
-#endif
-                    if (!move_ok) {
+                    if (!check_particle_move(particle, grid, dr)) {
                         if (cfl_severity == PIC::CFLSeverity::Absorb)
                             particles.remove_later(p);
-                        else {
+                        else
                             ++err_count;
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                            ++local_stats.errors;
-#endif
-                        }
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                        ++local_stats.removed;
-#endif
                     } else {
                         // Particle is known active (passed is_particle_can_move).
                         // Only check new-position boundary — skip redundant is_inactive.
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                        t0 = omp_get_wtime();
-#endif
                         const double  h2  = Config::h();
                         const index_t ni2 = to_idx(particle.r.x + dr.x, h2);
                         const index_t nj2 = to_idx(particle.r.y + dr.y, h2);
@@ -475,20 +308,8 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
                         const bool in_new_cell =
                             ni2 >= kd2 && ni2 < grid.size_x() - kd2 && nj2 >= kd2 && nj2 < grid.size_y() - kd2 && nk2 >= kd2
                             && nk2 < grid.size_z() - kd2 && grid(ni2, nj2, nk2).state() != PIC::cs_absorptive;
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                        t1 = omp_get_wtime();
-                        local_stats.boundary_seconds += t1 - t0;
-#endif
                         if (in_new_cell) {
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                            t0 = omp_get_wtime();
-#endif
                             scatter_particle(particle, density_grids[tid], dr);
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                            t1 = omp_get_wtime();
-                            local_stats.scatter_seconds += t1 - t0;
-                            ++local_stats.scattered;
-#endif
                             particle.r += dr;
                         } else {
                             particles.remove_later(p);
@@ -505,9 +326,6 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
                             if (py >= (grid.size_y() - kd2) * h2) ++hits[3];
                             if (pz < kd2 * h2) ++hits[4];
                             if (pz >= (grid.size_z() - kd2) * h2) ++hits[5];
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-                            ++local_stats.removed;
-#endif
                         }
                     }
                 }
@@ -523,7 +341,7 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
     }
 
     const size_t inactive_after_move = particles.inactive_count();
-    if (should_print_tm() && inactive_after_move != inactive_before_move) {
+    if (inactive_after_move != inactive_before_move) {
         std::cout << "  particles marked inactive [" << group_name << "]: +" << (inactive_after_move - inactive_before_move)
                   << " pending=" << inactive_after_move << " slots=" << particles.size() << std::endl;
     }
@@ -538,10 +356,6 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
                          << '\n';
     }
 
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-    print_particle_phase_stats(group_name, phase_stats);
-#endif
-
     if (do_energy) {
         std::vector<double> ni_v2(energy_groups, 0.0);
         for (const auto& thread_sums : ke_by_thread)
@@ -554,7 +368,7 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
         throw std::domain_error("Error occurred during the simulation!\nSee opic_thread_*_err.log files for details.");
 }
 
-void move_particles_full_time([[maybe_unused]] const Grid& grid, Particles& particles, const std::string& group_name) // step m+1
+void move_particles_full_time(const Grid& grid, Particles& particles, const std::string& group_name) // step m+1
 {
     print_tm("move_particles_full_time: ", group_name);
 
@@ -943,17 +757,6 @@ void simulate(Grid& grid, Particles& particles)
     omp_set_dynamic(0);
     omp_set_num_threads(max_threads);
 
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-    HighLevelProfileStats high_level_profile;
-    const auto profile_block = [&high_level_profile](const std::string& name, auto&& fn) {
-        const double t0 = omp_get_wtime();
-        fn();
-        high_level_profile.add(name, omp_get_wtime() - t0);
-    };
-#else
-    const auto profile_block = [](const std::string&, auto&& fn) { fn(); };
-#endif
-
     const auto calc_B_half = [&]() {
         if (params.magnetic_field_alg == MagneticFieldAlg::PSTD)
             calc_magnetic_field_pstd_half_time(grid, params, workspace);
@@ -998,101 +801,86 @@ void simulate(Grid& grid, Particles& particles)
 
         // --- STEP 1: Magnetic field predictor (B: n -> n+1/2) ---
         // Faraday's Law update for the first half-step.
-        profile_block("lua:on_iteration_begin", [&]() { call_lua_function("on_iteration_begin"); });
-        profile_block("magnetic_field_half", [&]() { calc_B_half(); });
-        profile_block("boundary:MF", [&]() { set_boundary_conditions("on_set_boundary_MF"); });
+        call_lua_function("on_iteration_begin");
+        calc_B_half();
+        set_boundary_conditions("on_set_boundary_MF");
 
         // --- STEP 2: Electron moments and velocity (Ue: n, Pe: n) ---
         // Calculate Ue: n based on CURRENT ion moments and B-field.
         // This ensures that adiabatic terms in thermodynamics use fresh velocity data.
-        profile_block("calc_electrons_velocity", [&]() { calc_electrons_velocity(grid, params); });
-        profile_block("boundary:UE", [&]() { set_boundary_conditions("on_set_boundary_UE"); });
+        calc_electrons_velocity(grid, params);
+        set_boundary_conditions("on_set_boundary_UE");
 
         // --- STEP 3: Resistivity and electron heat sources (eta: n, Te source terms) ---
         // Ue is fresh here, so adiabatic electron thermodynamics uses current moments.
-        profile_block("update_Spitzer_coefficients:first", [&]() { update_Spitzer_coefficients(grid, params, workspace); });
-        profile_block("boundary:eta:first", [&]() { set_boundary_conditions("on_set_boundary_eta"); });
-        profile_block("apply_electron_thermodynamics", [&]() { apply_electron_thermodynamics(grid, params); });
+        update_Spitzer_coefficients(grid, params, workspace);
+        set_boundary_conditions("on_set_boundary_eta");
+        apply_electron_thermodynamics(grid, params);
 
         // --- STEP 4: Electron temperature diffusion (Te: n -> n+1) ---
-        profile_block("heat_solver", [&]() { PIC::HeatSolver::solve(grid, step); });
-        profile_block("boundary:Te", [&]() { set_boundary_conditions("on_set_boundary_Te"); });
+        PIC::HeatSolver::solve(grid, step);
+        set_boundary_conditions("on_set_boundary_Te");
 
         // --- STEP 5: Final resistivity update for Ohm's law (eta: n+1) ---
-        profile_block("update_Spitzer_coefficients:final", [&]() { update_Spitzer_coefficients(grid, params, workspace); });
-        profile_block("boundary:eta:final", [&]() { set_boundary_conditions("on_set_boundary_eta"); });
+        update_Spitzer_coefficients(grid, params, workspace);
+        set_boundary_conditions("on_set_boundary_eta");
 
         // --- STEP 6: Electric field calculation (E: n+1/2)
         // Solve generalized Ohm's law using current magnetic field and electron dynamics.
-        profile_block("calc_electric_field", [&]() { calc_electric_field(grid, params); });
-        profile_block("boundary:EF", [&]() { set_boundary_conditions("on_set_boundary_EF"); });
+        calc_electric_field(grid, params);
+        set_boundary_conditions("on_set_boundary_EF");
 
         // --- STEP 7: Particle push and scatter (V: n-1/2 -> n+1/2, R: n -> n+1/2) ---
         // Move particles using E: n+1/2 and B: n+1/2.
         // This fills thread-local buffers (density_grids) with data from all particles.
-        profile_block("density_grid_reset:main", [&]() {
-            for (auto& dg : perThreadDensityGrid)
-                dg.reset_current();
-        });
-        profile_block("move_particles_half_time", [&]() {
-            move_particles_half_time(perThreadDensityGrid, grid, particles, ParticleGroups::all_particles_name);
-        });
+        for (auto& dg : perThreadDensityGrid)
+            dg.reset_current();
+        move_particles_half_time(perThreadDensityGrid, grid, particles, ParticleGroups::all_particles_name);
 
         // --- STEP 8: Accumulate data to the main grid ---
         // Move data from thread-local buffers to the global grid NP and UP arrays.
         // In MPI mode all ranks then sum their density moments (no-op without MPI).
-        profile_block("collect_to_main_grid", [&]() { collect_to_main_grid(grid, perThreadDensityGrid); });
-        profile_block("mpi:allreduce_density", [&]() { Mpi::allreduce_grid_density(grid); });
+        collect_to_main_grid(grid, perThreadDensityGrid);
+        Mpi::allreduce_grid_density(grid);
 
         // Post-process grid after all accumulations and filtering
-        if (step % 10 == 0 && Config::use_filtering()) {
-            profile_block("filter_sources", [&]() { filter_sources(grid); });
-        }
-        profile_block("finalize_main_grid", [&]() { finalize_main_grid(grid); });
+        if (step % 10 == 0 && Config::use_filtering())
+            filter_sources(grid);
+        finalize_main_grid(grid);
 
         // Root-only: the grid is replicated across ranks, so one rank's scan
         // covers everything; a root throw reaches Mpi::abort in main().
-        if (Config::is_on_save_step() && Mpi::is_root()) {
-            profile_block("check_grid_finite", [&]() { check_grid_finite(grid); });
-        }
+        if (Config::is_on_save_step() && Mpi::is_root())
+            check_grid_finite(grid);
 
         // --- STEP 9: Diagnostic output for specific groups ---
         if (Config::is_on_save_step()) {
-            profile_block("diagnostics:groups",
-                          [&]() { save_group_grids(grid, dg_group, perThreadDensityGrid, particles); });
-        }
-
-        if (Config::is_on_save_step()) {
-            profile_block("save:main", [&]() {
-                // Serial-only: see the Step 0 comment on rank-distributed particles.
-                if (!Mpi::enabled() && Config::save_particle_diagnostics())
-                    save_particles(grid, particles);
-                if (Mpi::is_root())
-                    save_grid(grid, grid, ParticleGroups::all_particles_name);
-            });
+            save_group_grids(grid, dg_group, perThreadDensityGrid, particles);
+            // Serial-only: see the Step 0 comment on rank-distributed particles.
+            if (!Mpi::enabled() && Config::save_particle_diagnostics())
+                save_particles(grid, particles);
+            if (Mpi::is_root())
+                save_grid(grid, grid, ParticleGroups::all_particles_name);
         }
 
         // --- STEP 10: Magnetic field corrector (B: n+1/2 -> n+1) ---
         // Update magnetic field to the full time step
-        profile_block("magnetic_field_half", [&]() { calc_B_half(); });
-        profile_block("boundary:MF", [&]() { set_boundary_conditions("on_set_boundary_MF"); });
-        profile_block("hyper_resistivity", [&]() { apply_hyper_resistivity(grid, params, workspace); });
+        calc_B_half();
+        set_boundary_conditions("on_set_boundary_MF");
+        apply_hyper_resistivity(grid, params, workspace);
 
         // --- STEP 11: Final position update (R: n+1/2 -> n+1) ---
         // Move particles to the final position for the current time step
-        profile_block("move_particles_full_time", [&]() {
-            move_particles_full_time(grid, particles, ParticleGroups::all_particles_name);
-        });
-        profile_block("lua:on_particles_moved_full_time", [&]() { call_lua_function("on_particles_moved_full_time"); });
+        move_particles_full_time(grid, particles, ParticleGroups::all_particles_name);
+        call_lua_function("on_particles_moved_full_time");
 
-        if (PIC::Config::save_raw_grid_debug() && PIC::Config::current_time_step() < 10 && Mpi::is_root()) {
-            profile_block("save_raw_grid", [&]() { save_raw_grid(grid); });
-        }
+        if (PIC::Config::save_raw_grid_debug() && PIC::Config::current_time_step() < 10 && Mpi::is_root())
+            save_raw_grid(grid);
 
         // Root-only: on_iteration_end typically appends to shared log/diag files,
         // which must not be written by every rank.
         if (Mpi::is_root())
-            profile_block("lua:on_iteration_end", [&]() { call_lua_function("on_iteration_end"); });
+            call_lua_function("on_iteration_end");
 
         if (Mpi::is_root() && should_print_step_marker())
             print_simulation_progress(step, steps_num);
@@ -1100,11 +888,6 @@ void simulate(Grid& grid, Particles& particles)
 
     if (Mpi::is_root())
         finish_simulation_progress();
-
-#ifdef OPENPIC_PROFILE_PARTICLE_PHASES
-    if (Mpi::is_root())
-        high_level_profile.print();
-#endif
 }
 
 } // namespace PIC

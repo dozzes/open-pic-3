@@ -6,6 +6,7 @@
 -- magnetic_field_shape (set in main.lua, defaults to "uniform"):
 --
 --   "uniform"        B = (0, 0, Bz0), E from background drift
+--   "uniform_tilted" same magnitude, rotated by B_tilt_deg about the y-axis
 --   "dipole_pole"    cloud above the magnetic POLE of a distant dipole
 --   "dipole_equator" cloud in the EQUATORIAL PLANE of a distant dipole
 --   "planet_dipole"  full 3D planetary dipole with absorptive planet body
@@ -15,6 +16,9 @@
 --
 --   All shapes:
 --     Bz0               [G]   -- field magnitude at cloud center
+--
+--   "uniform_tilted" only:
+--     B_tilt_deg        [deg] -- rotation of B about the y-axis (default 45)
 --     backgr_Ex0/Ey0/Ez0      -- motional E field from background drift
 --
 --   "dipole_pole" and "dipole_equator":
@@ -51,6 +55,31 @@ function P.init()
         -- Standard case: uniform B = (0,0,Bz0) + motional E from bg drift.
         ef.uniform(pic_grid, backgr_Ex0, backgr_Ey0, backgr_Ez0,
                              0.0,        0.0,        Bz0)
+
+    elseif shape == "uniform_tilted" then
+        -- Uniform field of the SAME magnitude Bz0, rotated by B_tilt_deg
+        -- about the y-axis:  B = |B| * (sin t, 0, cos t).
+        --
+        -- Purpose: with B along z and a spherical cloud, the configuration is
+        -- axisymmetric about z, so nothing physical picks out a direction in
+        -- the x-y plane -- only the mesh does. Tilting B takes the plane
+        -- perpendicular to it off the mesh planes, so the lattice seen in that
+        -- plane is no longer square. A four-fold pattern that is a mesh imprint
+        -- must change character; one that is physical must not.
+        --
+        -- The motional E below assumes B along z (physics.lua computes
+        -- backgr_Ex0/Ey0 from Bz0), so a tilt is only consistent with a
+        -- stationary background. Refuse otherwise rather than start a run
+        -- whose initial E is silently wrong.
+        local tilt_deg = B_tilt_deg or 45.0
+        if (backgr_flow_Ma_x or 0) ~= 0 or (backgr_flow_Ma_y or 0) ~= 0
+           or (backgr_flow_Ma_z or 0) ~= 0 then
+            error("uniform_tilted requires a stationary background: the "
+               .. "motional E field is derived assuming B = (0,0,Bz0).")
+        end
+        local t = tilt_deg * math.pi / 180.0
+        ef.uniform(pic_grid, backgr_Ex0, backgr_Ey0, backgr_Ez0,
+                             Bz0 * math.sin(t), 0.0, Bz0 * math.cos(t))
 
     elseif shape == "dipole_pole" then
         -- Cloud is above the magnetic pole. Dipole is below the box.
