@@ -18,6 +18,10 @@ add_subdirectory(3rdparty/lua-5.4.8)
 option(OPENPIC_BUILD_TESTS "Build OpenPIC verification tests" OFF)
 option(OPENPIC_PROFILE_PARTICLE_PHASES "Print detailed move_particles_half_time phase timings" OFF)
 option(OPENPIC_PARTICLE_STATIC_SCHEDULE "Use OpenMP static schedule in move_particles_half_time" OFF)
+option(OPENPIC_PARTICLE_AUTO_SCHEDULE "Use guided particle scheduling below 24 threads and static at 24+" ON)
+option(OPENPIC_BENCHMARK_TIMINGS "Print low-overhead machine-readable simulation stage timings" OFF)
+set(OPENPIC_LLVM_OPENMP_LIBRARY "libomp" CACHE STRING
+    "LLVM OpenMP import library name or absolute path (the DLL must be from the same toolset)")
 
 # 3. DEFINE THE EXECUTABLE
 # Explicit source list (no GLOB): a new file that is not registered here must
@@ -164,6 +168,14 @@ endif()
 if(OPENPIC_PARTICLE_STATIC_SCHEDULE)
     target_compile_definitions(openpic_core PRIVATE OPENPIC_PARTICLE_STATIC_SCHEDULE)
 endif()
+if(OPENPIC_PARTICLE_AUTO_SCHEDULE)
+    target_compile_definitions(openpic_core PRIVATE OPENPIC_PARTICLE_AUTO_SCHEDULE)
+endif()
+
+if(OPENPIC_BENCHMARK_TIMINGS)
+    target_compile_definitions(openpic_core PRIVATE OPENPIC_BENCHMARK_TIMINGS)
+endif()
+
 
 # 7. LINK LIBRARIES
 target_link_libraries(${PROJECT_NAME} PRIVATE
@@ -175,10 +187,10 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 find_package(OpenMP REQUIRED)
 if(OpenMP_CXX_FOUND)
     if(MSVC)
-        # Use LLVM-based OpenMP for better performance and C++11/14/17 support
+        # Keep one OpenMP frontend on VS 2022 and newer. In particular, native
+        # /openmp does not support several constructs used by the solvers.
         target_compile_options(openpic_build_flags INTERFACE /openmp:llvm)
-        # Explicitly link the OpenMP runtime for LLVM-MSVC
-        target_link_libraries(openpic_build_flags INTERFACE libomp)
+        target_link_libraries(openpic_build_flags INTERFACE "${OPENPIC_LLVM_OPENMP_LIBRARY}")
     else()
         target_link_libraries(openpic_build_flags INTERFACE OpenMP::OpenMP_CXX)
     endif()
@@ -225,6 +237,6 @@ if(MSVC)
         # of spinning. Eliminates CPU burn in sequential sections between parallel
         # regions. May add ~1us wake-up latency per parallel region but avoids
         # hundreds of seconds of wasted spin time seen in profiling.
-        VS_DEBUGGER_ENVIRONMENT "KMP_BLOCKTIME=0"
+        VS_DEBUGGER_ENVIRONMENT "KMP_BLOCKTIME=0\nOMP_WAIT_POLICY=passive"
     )
 endif()

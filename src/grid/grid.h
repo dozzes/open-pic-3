@@ -195,6 +195,24 @@ template <class NodeT> class GridContainer
         }
     }
 
+    // Clears one complete grid without creating an OpenMP region. Use this
+    // when an outer parallel loop assigns one thread-local grid to each
+    // worker; calling reset_current() there would create nested/repeated teams.
+    void reset_current_serial()
+    {
+        for (NodeT& node : data_) {
+            node.NP   = 0.0;
+            node.UP.x = 0.0;
+            node.UP.y = 0.0;
+            node.UP.z = 0.0;
+            if constexpr (NodeT::has_face_density) {
+                node.UP_NP.x = 0.0;
+                node.UP_NP.y = 0.0;
+                node.UP_NP.z = 0.0;
+            }
+        }
+    }
+
     template <class DenstyGridType> void add_current(const DenstyGridType& dg)
     {
         using DensityNode = typename DenstyGridType::NodeType;
@@ -254,6 +272,15 @@ template <class NodeT> class GridContainer
     const NodeT& raw_get(size_t i) const { return data_.at(i); }
 
     NodeT& raw_get(size_t i) { return data_.at(i); }
+
+    // Hot kernels validate their 3-D support once, then use contiguous flat
+    // indices for every stencil point. Keep raw_get() checked for general use.
+    const NodeT& raw_get_unchecked(size_t i) const { return data_[i]; }
+    NodeT&       raw_get_unchecked(size_t i) { return data_[i]; }
+    size_t flat_index(index_t x, index_t y, index_t z) const
+    {
+        return (static_cast<size_t>(x) * size_y_ + y) * size_z_ + z;
+    }
 
     const NodeT& at(index_t x, index_t y, index_t z) const { return data_.at((x * size_y_ + y) * size_z_ + z); }
 

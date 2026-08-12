@@ -14,6 +14,31 @@
 
 namespace PIC {
 
+namespace {
+
+struct CicAxisWeights
+{
+    index_t integer_index;
+    index_t half_index;
+    double  integer_weight[2];
+    double  half_weight[2];
+};
+
+inline CicAxisWeights cic_axis_weights(double position, double inverse_h)
+{
+    const double scaled       = position * inverse_h;
+    const double integer_base = std::floor(scaled);
+    const double half_base    = std::floor(scaled - 0.5);
+    const double integer_frac = scaled - integer_base;
+    const double half_frac    = scaled - (half_base + 0.5);
+    return {static_cast<index_t>(integer_base),
+            static_cast<index_t>(half_base),
+            {1.0 - integer_frac, integer_frac},
+            {1.0 - half_frac, half_frac}};
+}
+
+} // namespace
+
 // Interpolates an edge-centered vector (B) to an arbitrary particle position.
 // Each component uses a different (e,f,f)/(f,e,f)/(f,f,e) offset combination
 // matching the Yee edge topology; the two weight arrays are precomputed once.
@@ -42,23 +67,16 @@ void gather_edge(const Grid& grid, const DblVector& at_point, CellVectorValue va
     }
 
     // Home cell indices for edge (offset=0) and face (offset=0.5) centerings.
-    const index_t pi_e = to_idx(px, h, 0.0);
-    const index_t pi_f = to_idx(px, h, 0.5);
-    const index_t pj_e = to_idx(py, h, 0.0);
-    const index_t pj_f = to_idx(py, h, 0.5);
-    const index_t pk_e = to_idx(pz, h, 0.0);
-    const index_t pk_f = to_idx(pz, h, 0.5);
-
-    // Precompute 1D shape weights: 12 R() calls instead of 72.
-    double rx_e[2], rx_f[2], ry_e[2], ry_f[2], rz_e[2], rz_f[2];
-    for (int d = 0; d < 2; ++d) {
-        rx_e[d] = R(static_cast<double>(pi_e + d) * h - px, h);
-        rx_f[d] = R((static_cast<double>(pi_f + d) + 0.5) * h - px, h);
-        ry_e[d] = R(static_cast<double>(pj_e + d) * h - py, h);
-        ry_f[d] = R((static_cast<double>(pj_f + d) + 0.5) * h - py, h);
-        rz_e[d] = R(static_cast<double>(pk_e + d) * h - pz, h);
-        rz_f[d] = R((static_cast<double>(pk_f + d) + 0.5) * h - pz, h);
-    }
+    const double inverse_h = 1.0 / h;
+    const auto   wx = cic_axis_weights(px, inverse_h);
+    const auto   wy = cic_axis_weights(py, inverse_h);
+    const auto   wz = cic_axis_weights(pz, inverse_h);
+    const index_t pi_e = wx.integer_index, pi_f = wx.half_index;
+    const index_t pj_e = wy.integer_index, pj_f = wy.half_index;
+    const index_t pk_e = wz.integer_index, pk_f = wz.half_index;
+    const double* rx_e = wx.integer_weight; const double* rx_f = wx.half_weight;
+    const double* ry_e = wy.integer_weight; const double* ry_f = wy.half_weight;
+    const double* rz_e = wz.integer_weight; const double* rz_f = wz.half_weight;
 
     // Bx: EdgeX centering (x=face/0.5, y=edge/0.0, z=edge/0.0)
     {
@@ -124,23 +142,16 @@ void gather_face(const Grid& grid, const DblVector& at_point, CellVectorValue va
     }
 
     // Home cell indices for edge (offset=0) and face (offset=0.5) centerings.
-    const index_t pi_e = to_idx(px, h, 0.0);
-    const index_t pi_f = to_idx(px, h, 0.5);
-    const index_t pj_e = to_idx(py, h, 0.0);
-    const index_t pj_f = to_idx(py, h, 0.5);
-    const index_t pk_e = to_idx(pz, h, 0.0);
-    const index_t pk_f = to_idx(pz, h, 0.5);
-
-    // Precompute 1D shape weights: 12 R() calls instead of 72.
-    double rx_e[2], rx_f[2], ry_e[2], ry_f[2], rz_e[2], rz_f[2];
-    for (int d = 0; d < 2; ++d) {
-        rx_e[d] = R(static_cast<double>(pi_e + d) * h - px, h);
-        rx_f[d] = R((static_cast<double>(pi_f + d) + 0.5) * h - px, h);
-        ry_e[d] = R(static_cast<double>(pj_e + d) * h - py, h);
-        ry_f[d] = R((static_cast<double>(pj_f + d) + 0.5) * h - py, h);
-        rz_e[d] = R(static_cast<double>(pk_e + d) * h - pz, h);
-        rz_f[d] = R((static_cast<double>(pk_f + d) + 0.5) * h - pz, h);
-    }
+    const double inverse_h = 1.0 / h;
+    const auto   wx = cic_axis_weights(px, inverse_h);
+    const auto   wy = cic_axis_weights(py, inverse_h);
+    const auto   wz = cic_axis_weights(pz, inverse_h);
+    const index_t pi_e = wx.integer_index, pi_f = wx.half_index;
+    const index_t pj_e = wy.integer_index, pj_f = wy.half_index;
+    const index_t pk_e = wz.integer_index, pk_f = wz.half_index;
+    const double* rx_e = wx.integer_weight; const double* rx_f = wx.half_weight;
+    const double* ry_e = wy.integer_weight; const double* ry_f = wy.half_weight;
+    const double* rz_e = wz.integer_weight; const double* rz_f = wz.half_weight;
 
     // Ex: FaceX centering (x=edge/0.0, y=face/0.5, z=face/0.5)
     {
@@ -268,55 +279,72 @@ void scatter_particle_std(const Particle& particle, DensityGrid& grid, const Dbl
     const double py = particle.r.y + dr.y;
     const double pz = particle.r.z + dr.z;
 
-    // Determine the base cell index (left-bottom-near node)
-    const index_t pi = to_idx(px, h);
-    const index_t pj = to_idx(py, h);
-    const index_t pk = to_idx(pz, h);
-
-    // Guard: the 3x3x3 stencil spans [pi-1, pi+1]. If any base index is 0 the
-    // lower neighbour would underflow (index_t is unsigned) and access garbage.
-    // is_particle_can_scatter() blocks most such particles, but the initial
-    // scatter in simulate() calls us directly, so we must check here too.
-    if (pi < 1 || pj < 1 || pk < 1 || pi + 1 >= grid.size_x() || pj + 1 >= grid.size_y() || pk + 1 >= grid.size_z())
+    // Integer- and half-offset lattices have different two-point CIC bases.
+    // Treat the four deposited quantities as four exact 2x2x2 stencils rather
+    // than their 3x3x3 union: this avoids writing zero-weight contributions.
+    const double inverse_h = 1.0 / h;
+    const auto   wx = cic_axis_weights(px, inverse_h);
+    const auto   wy = cic_axis_weights(py, inverse_h);
+    const auto   wz = cic_axis_weights(pz, inverse_h);
+    const index_t pi_e = wx.integer_index, pi_f = wx.half_index;
+    const index_t pj_e = wy.integer_index, pj_f = wy.half_index;
+    const index_t pk_e = wz.integer_index, pk_f = wz.half_index;
+    if (pi_e >= grid.size_x() - 1 || pi_f >= grid.size_x() - 1 || pj_e >= grid.size_y() - 1
+        || pj_f >= grid.size_y() - 1 || pk_e >= grid.size_z() - 1 || pk_f >= grid.size_z() - 1)
         return;
 
-    using DensityNode = DensityGrid::NodeType;
+    const double* rx_e = wx.integer_weight; const double* rx_f = wx.half_weight;
+    const double* ry_e = wy.integer_weight; const double* ry_f = wy.half_weight;
+    const double* rz_e = wz.integer_weight; const double* rz_f = wz.half_weight;
 
-    // Precompute 1D shape function values for all stencil positions.
-    // Each 3D R(x,y,z) = R(x)*R(y)*R(z), so we precompute the 1D factors
-    // (center = half-offset, face = integer-offset) for each axis.
-    // 18 R() calls total instead of 108 per particle.
-    double rxc[3], rxf[3], ryc[3], ryf[3], rzc[3], rzf[3];
-    for (int d = 0; d < 3; ++d) {
-        rxc[d] = R((static_cast<double>(pi - 1 + d) + 0.5) * h - px, h);
-        rxf[d] = R(static_cast<double>(pi - 1 + d) * h - px, h);
-        ryc[d] = R((static_cast<double>(pj - 1 + d) + 0.5) * h - py, h);
-        ryf[d] = R(static_cast<double>(pj - 1 + d) * h - py, h);
-        rzc[d] = R((static_cast<double>(pk - 1 + d) + 0.5) * h - pz, h);
-        rzf[d] = R(static_cast<double>(pk - 1 + d) * h - pz, h);
-    }
+    const size_t stride_y = grid.size_z();
+    const size_t stride_x = static_cast<size_t>(grid.size_y()) * stride_y;
+    const auto stencil_index = [stride_x, stride_y](size_t base, int di, int dj, int dk) {
+        return base + static_cast<size_t>(di) * stride_x + static_cast<size_t>(dj) * stride_y
+               + static_cast<size_t>(dk);
+    };
+    const size_t np_base  = grid.flat_index(pi_f, pj_f, pk_f);
+    const size_t upx_base = grid.flat_index(pi_e, pj_f, pk_f);
+    const size_t upy_base = grid.flat_index(pi_f, pj_e, pk_f);
+    const size_t upz_base = grid.flat_index(pi_f, pj_f, pk_e);
 
-    // 3x3x3 Cloud-in-Cell (CIC) deposition stencil.
-    // Hoist xy cross-products out of the inner k loop for fewer multiplications.
-    for (int di = 0; di < 3; ++di)
-        for (int dj = 0; dj < 3; ++dj) {
-            const double xc_yc = rxc[di] * ryc[dj]; // NP and UP.z share x-center, y-center
-            const double xf_yc = rxf[di] * ryc[dj]; // UP.x: x-face, y-center
-            const double xc_yf = rxc[di] * ryf[dj]; // UP.y: x-center, y-face
-            for (int dk = 0; dk < 3; ++dk) {
-                DensityNode& cell = grid(pi - 1 + di, pj - 1 + dj, pk - 1 + dk);
-                const double w_np = xc_yc * rzc[dk]; // center, center, center
-                const double w_x  = xf_yc * rzc[dk]; // face-x, center, center
-                const double w_y  = xc_yf * rzc[dk]; // center, face-y, center
-                const double w_z  = xc_yc * rzf[dk]; // center, center, face-z
+    for (int di = 0; di < 2; ++di)
+        for (int dj = 0; dj < 2; ++dj) {
+            const double wxy = rx_f[di] * ry_f[dj];
+            for (int dk = 0; dk < 2; ++dk)
+                grid.raw_get_unchecked(stencil_index(np_base, di, dj, dk)).NP += q * wxy * rz_f[dk];
+        }
 
-                cell.NP += q * w_np;
-                cell.UP.x += qv.x * w_x;
-                cell.UP.y += qv.y * w_y;
-                cell.UP.z += qv.z * w_z;
-                cell.UP_NP.x += q * w_x;
-                cell.UP_NP.y += q * w_y;
-                cell.UP_NP.z += q * w_z;
+    for (int di = 0; di < 2; ++di)
+        for (int dj = 0; dj < 2; ++dj) {
+            const double wxy = rx_e[di] * ry_f[dj];
+            for (int dk = 0; dk < 2; ++dk) {
+                const double w = wxy * rz_f[dk];
+                Density& cell = grid.raw_get_unchecked(stencil_index(upx_base, di, dj, dk));
+                cell.UP.x += qv.x * w;
+                cell.UP_NP.x += q * w;
+            }
+        }
+
+    for (int di = 0; di < 2; ++di)
+        for (int dj = 0; dj < 2; ++dj) {
+            const double wxy = rx_f[di] * ry_e[dj];
+            for (int dk = 0; dk < 2; ++dk) {
+                const double w = wxy * rz_f[dk];
+                Density& cell = grid.raw_get_unchecked(stencil_index(upy_base, di, dj, dk));
+                cell.UP.y += qv.y * w;
+                cell.UP_NP.y += q * w;
+            }
+        }
+
+    for (int di = 0; di < 2; ++di)
+        for (int dj = 0; dj < 2; ++dj) {
+            const double wxy = rx_f[di] * ry_f[dj];
+            for (int dk = 0; dk < 2; ++dk) {
+                const double w = wxy * rz_e[dk];
+                Density& cell = grid.raw_get_unchecked(stencil_index(upz_base, di, dj, dk));
+                cell.UP.z += qv.z * w;
+                cell.UP_NP.z += q * w;
             }
         }
 }

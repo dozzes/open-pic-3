@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -29,12 +30,47 @@
 
 namespace PIC {
 
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+namespace {
+
+struct BenchmarkTimings
+{
+    double reset_density_seconds = 0.0;
+    double move_half_seconds     = 0.0;
+    double collect_seconds       = 0.0;
+    double finalize_seconds      = 0.0;
+    double move_full_seconds     = 0.0;
+    double diagnostics_seconds   = 0.0;
+    long long particle_iterations = 0;
+    long long particles_scattered = 0;
+};
+
+BenchmarkTimings benchmark_timings;
+
+template <class Fn> void benchmark_measure(double& accumulator, Fn&& fn)
+{
+    const double started = omp_get_wtime();
+    fn();
+    accumulator += omp_get_wtime() - started;
+}
+
+const char* benchmark_scatter_name(ScatterAlg algorithm)
+{
+    if (algorithm == ScatterAlg::NGP)
+        return "NGP";
+    if (algorithm == ScatterAlg::TSC)
+        return "TSC";
+    return "Standard";
+}
+
+} // namespace
+#endif
+
 void push_particle_std(const Grid& grid, Particle& rp)
 {
     DblVector Bp;
-    gather_edge(grid, rp.r, &Cell::B, Bp);
-
     DblVector Ep;
+    gather_edge(grid, rp.r, &Cell::B, Bp);
     gather_face(grid, rp.r, &Cell::E, Ep);
 
     const auto&                          id_table   = ParticleGroups::groups_by_id_table();
@@ -180,6 +216,14 @@ void log_error(const char* msg)
     ofs_log << msg << std::endl;
 };
 
+void reset_thread_density_grids(std::vector<DensityGrid>& grids)
+{
+    const index_t grid_count = static_cast<index_t>(grids.size());
+#pragma omp parallel for schedule(static)
+    for (index_t t = 0; t < grid_count; ++t)
+        grids[t].reset_current_serial();
+}
+
 } // namespace
 
 // Appends per-group kinetic energies [erg] to energy_kin.txt on save steps.
@@ -233,12 +277,13 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
         std::cout << "  particles inactive before cleanup [" << group_name << "]: pending=" << inactive_before_cleanup
                   << " remove_inactives=" << compacted << " slots=" << particles.size() << std::endl;
     }
-    const size_t inactive_before_move = particles.inactive_count();
+    const size_t inactive_before_move = inactive_before_cleanup;
 
     const size_t           particles_num = particles.size();
     const int              group_id      = ParticleGroups::get_id_by_name(group_name);
     const bool             move_all      = (group_name == ParticleGroups::all_particles_name);
     const PIC::CFLSeverity cfl_severity  = Config::CFL_severity();
+    const bool             standard_scatter = Config::scatter_alg() == ScatterAlg::Standard;
 
     // Pre-filter indices so each thread gets equal real work (no skipped iterations).
     // When move_all=true we use the full range directly to avoid the allocation.
@@ -252,6 +297,9 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
 
     const index_t work_size = move_all ? static_cast<index_t>(particles_num) : static_cast<index_t>(group_indices.size());
     long err_count = 0;
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+    long long benchmark_scattered = 0;
+#endif
 
     // Kinetic-energy accumulation is enabled only on save steps, so the hot
     // loop pays nothing on ordinary steps (see write_group_kinetic_energy).
@@ -271,11 +319,17 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
     // and can optimise it freely (no per-iteration unwind frame).
     // nowait drops the implicit barrier from #pragma omp for; the explicit barrier
     // below ensures all threads synchronise before the parallel region closes.
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+#pragma omp parallel reduction(+ : err_count, benchmark_scattered)
+#else
 #pragma omp parallel reduction(+ : err_count)
+#endif
     {
         const int tid = omp_get_thread_num();
         try {
-#ifdef OPENPIC_PARTICLE_STATIC_SCHEDULE
+#ifdef OPENPIC_PARTICLE_AUTO_SCHEDULE
+#pragma omp for schedule(runtime) nowait
+#elif defined(OPENPIC_PARTICLE_STATIC_SCHEDULE)
 #pragma omp for schedule(static) nowait
 #else
 #pragma omp for schedule(guided) nowait
@@ -283,7 +337,9 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
             for (index_t i = 0; i < work_size; ++i) {
                 const index_t p        = move_all ? i : group_indices[i];
                 Particle&     particle = particles[p];
-                if (is_particle_can_move(particles, p, grid)) {
+                const bool can_move = standard_scatter ? is_particle_can_move_standard(particles, p, grid)
+                                                       : is_particle_can_move(particles, p, grid);
+                if (can_move) {
                     push_particle(grid, particle);
                     if (do_energy && particle.group_id >= 0
                         && static_cast<size_t>(particle.group_id) < energy_groups)
@@ -310,6 +366,9 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
                             && nk2 < grid.size_z() - kd2 && grid(ni2, nj2, nk2).state() != PIC::cs_absorptive;
                         if (in_new_cell) {
                             scatter_particle(particle, density_grids[tid], dr);
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+                            ++benchmark_scattered;
+#endif
                             particle.r += dr;
                         } else {
                             particles.remove_later(p);
@@ -366,6 +425,11 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
 
     if (err_count != 0)
         throw std::domain_error("Error occurred during the simulation!\nSee opic_thread_*_err.log files for details.");
+
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+    benchmark_timings.particle_iterations += static_cast<long long>(work_size);
+    benchmark_timings.particles_scattered += benchmark_scattered;
+#endif
 }
 
 void move_particles_full_time(const Grid& grid, Particles& particles, const std::string& group_name) // step m+1
@@ -470,12 +534,15 @@ void local_Alfven_CFL(Grid& grid, index_t i, index_t j, index_t k)
     if (cell.NP < min_dens * cell_volume) {
         // '\n' (not endl): this fires per-cell inside set_threshold's grid sweep;
         // flushing every line dominates the sweep on large grids.
-        // critical: set_threshold's sweep is now parallelized, and logger() is one
-        // shared ofstream -- concurrent operator<< from multiple threads would race.
-#pragma omp critical(opic_logger)
-        PIC::Config::logger() << "\nlocal_Alfven_CFL:"
-                              << "(i,j,k) = (" << i << "," << j << "," << k << ")"
-                              << " cell.NP = " << cell.NP << " min_dens = " << min_dens << '\n';
+        // logger() is one shared ofstream; MSVC 19.51's LLVM OpenMP runtime
+        // corrupts named critical locks, so use a standard mutex here.
+        {
+            static std::mutex logger_mutex;
+            const std::lock_guard<std::mutex> lock(logger_mutex);
+            PIC::Config::logger() << "\nlocal_Alfven_CFL:"
+                                  << "(i,j,k) = (" << i << "," << j << "," << k << ")"
+                                  << " cell.NP = " << cell.NP << " min_dens = " << min_dens << '\n';
+        }
 
         cell.NP = min_dens * cell_volume;
     }
@@ -489,11 +556,14 @@ void backgr_fracture(Grid& grid, index_t i, index_t j, index_t k)
     // At this stage grid.NP stores physical density.
     if (cell.NP < dens_cutoff) {
         // '\n' (not endl): fires per-cell, see local_Alfven_CFL above.
-        // critical: see local_Alfven_CFL above -- logger() is one shared ofstream.
-#pragma omp critical(opic_logger)
-        Config::logger() << "time step = " << Config::current_time_step() << ": backgr_fracture: "
-                         << "(i,j,k) = (" << i << "," << j << "," << k << "):"
-                         << " cell.NP = " << cell.NP << ": dens_cutoff = " << dens_cutoff << '\n';
+        // Serialized for the shared logger; see local_Alfven_CFL above.
+        {
+            static std::mutex logger_mutex;
+            const std::lock_guard<std::mutex> lock(logger_mutex);
+            Config::logger() << "time step = " << Config::current_time_step() << ": backgr_fracture: "
+                             << "(i,j,k) = (" << i << "," << j << "," << k << "):"
+                             << " cell.NP = " << cell.NP << ": dens_cutoff = " << dens_cutoff << '\n';
+        }
 
         cell.NP = dens_cutoff;
     }
@@ -610,8 +680,7 @@ static void save_group_grids(Grid&                     grid,
             continue;
 
         // Clear thread-local buffers
-        for (auto& dg : per_thread_density_grids)
-            dg.reset_current();
+        reset_thread_density_grids(per_thread_density_grids);
 
         const int group_id = ParticleGroups::get_id_by_name(group_name);
 
@@ -735,6 +804,9 @@ void check_grid_finite(const Grid& grid)
 
 void simulate(Grid& grid, Particles& particles)
 {
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+    benchmark_timings = {};
+#endif
     if (Mpi::is_root())
         std::cout << (Mpi::enabled() ? "\nOpenPIC: MPI replicated-grid simulation started ...\n"
                                      : "\nOpenPIC: Simulation started ...\n");
@@ -756,6 +828,12 @@ void simulate(Grid& grid, Particles& particles)
 
     omp_set_dynamic(0);
     omp_set_num_threads(max_threads);
+#ifdef OPENPIC_PARTICLE_AUTO_SCHEDULE
+    // LLVM OpenMP guided scheduling is substantially faster at 16 threads on
+    // the target Ryzen 3900, but reproducibly fails with runtime error 132 at
+    // 24 threads. Static is stable there and scales better under SMT pressure.
+    omp_set_schedule(max_threads >= 24 ? omp_sched_static : omp_sched_guided, 0);
+#endif
 
     const auto calc_B_half = [&]() {
         if (params.magnetic_field_alg == MagneticFieldAlg::PSTD)
@@ -815,11 +893,12 @@ void simulate(Grid& grid, Particles& particles)
         // Ue is fresh here, so adiabatic electron thermodynamics uses current moments.
         update_Spitzer_coefficients(grid, params, workspace);
         set_boundary_conditions("on_set_boundary_eta");
-        apply_electron_thermodynamics(grid, params);
+        apply_electron_thermodynamics(grid, params, workspace);
 
         // --- STEP 4: Electron temperature diffusion (Te: n -> n+1) ---
         PIC::HeatSolver::solve(grid, step);
         set_boundary_conditions("on_set_boundary_Te");
+        sync_electron_energy_after_conduction(grid, params, workspace);
 
         // --- STEP 5: Final resistivity update for Ohm's law (eta: n+1) ---
         update_Spitzer_coefficients(grid, params, workspace);
@@ -833,20 +912,43 @@ void simulate(Grid& grid, Particles& particles)
         // --- STEP 7: Particle push and scatter (V: n-1/2 -> n+1/2, R: n -> n+1/2) ---
         // Move particles using E: n+1/2 and B: n+1/2.
         // This fills thread-local buffers (density_grids) with data from all particles.
-        for (auto& dg : perThreadDensityGrid)
-            dg.reset_current();
-        move_particles_half_time(perThreadDensityGrid, grid, particles, ParticleGroups::all_particles_name);
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+        benchmark_measure(benchmark_timings.reset_density_seconds, [&]() {
+#endif
+            reset_thread_density_grids(perThreadDensityGrid);
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+        });
+        benchmark_measure(benchmark_timings.move_half_seconds, [&]() {
+#endif
+            move_particles_half_time(perThreadDensityGrid, grid, particles, ParticleGroups::all_particles_name);
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+        });
+#endif
 
         // --- STEP 8: Accumulate data to the main grid ---
         // Move data from thread-local buffers to the global grid NP and UP arrays.
         // In MPI mode all ranks then sum their density moments (no-op without MPI).
-        collect_to_main_grid(grid, perThreadDensityGrid);
-        Mpi::allreduce_grid_density(grid);
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+        benchmark_measure(benchmark_timings.collect_seconds, [&]() {
+#endif
+            collect_to_main_grid(grid, perThreadDensityGrid);
+            Mpi::allreduce_grid_density(grid);
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+        });
+#endif
 
         // Post-process grid after all accumulations and filtering
-        if (step % 10 == 0 && Config::use_filtering())
-            filter_sources(grid);
-        finalize_main_grid(grid);
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+        benchmark_measure(benchmark_timings.finalize_seconds, [&]() {
+#endif
+            if (step % 10 == 0 && Config::use_filtering())
+                filter_sources(grid);
+            finalize_main_grid(grid);
+            finalize_electron_temperature_after_density_update(grid, params, workspace);
+            set_boundary_conditions("on_set_boundary_Te");
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+        });
+#endif
 
         // Root-only: the grid is replicated across ranks, so one rank's scan
         // covers everything; a root throw reaches Mpi::abort in main().
@@ -855,12 +957,18 @@ void simulate(Grid& grid, Particles& particles)
 
         // --- STEP 9: Diagnostic output for specific groups ---
         if (Config::is_on_save_step()) {
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+            benchmark_measure(benchmark_timings.diagnostics_seconds, [&]() {
+#endif
             save_group_grids(grid, dg_group, perThreadDensityGrid, particles);
             // Serial-only: see the Step 0 comment on rank-distributed particles.
             if (!Mpi::enabled() && Config::save_particle_diagnostics())
                 save_particles(grid, particles);
             if (Mpi::is_root())
                 save_grid(grid, grid, ParticleGroups::all_particles_name);
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+            });
+#endif
         }
 
         // --- STEP 10: Magnetic field corrector (B: n+1/2 -> n+1) ---
@@ -871,7 +979,13 @@ void simulate(Grid& grid, Particles& particles)
 
         // --- STEP 11: Final position update (R: n+1/2 -> n+1) ---
         // Move particles to the final position for the current time step
-        move_particles_full_time(grid, particles, ParticleGroups::all_particles_name);
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+        benchmark_measure(benchmark_timings.move_full_seconds, [&]() {
+#endif
+            move_particles_full_time(grid, particles, ParticleGroups::all_particles_name);
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+        });
+#endif
         call_lua_function("on_particles_moved_full_time");
 
         if (PIC::Config::save_raw_grid_debug() && PIC::Config::current_time_step() < 10 && Mpi::is_root())
@@ -888,6 +1002,20 @@ void simulate(Grid& grid, Particles& particles)
 
     if (Mpi::is_root())
         finish_simulation_progress();
+
+#ifdef OPENPIC_BENCHMARK_TIMINGS
+    if (Mpi::is_root()) {
+        fmt::print("OPENPIC_BENCHMARK_V1 scatter={} threads={} steps={} particles={} cells={} "
+                   "iterations={} scattered={} reset_density={:.9f} move_half={:.9f} collect={:.9f} "
+                   "finalize={:.9f} move_full={:.9f} diagnostics={:.9f}\n",
+                   benchmark_scatter_name(params.scatter_alg), max_threads, steps_num, particles.size(),
+                   grid.size_x() * grid.size_y() * grid.size_z(), benchmark_timings.particle_iterations,
+                   benchmark_timings.particles_scattered, benchmark_timings.reset_density_seconds,
+                   benchmark_timings.move_half_seconds, benchmark_timings.collect_seconds,
+                   benchmark_timings.finalize_seconds, benchmark_timings.move_full_seconds,
+                   benchmark_timings.diagnostics_seconds);
+    }
+#endif
 }
 
 } // namespace PIC

@@ -9,7 +9,6 @@
 
 #include <iosfwd>
 #include <string>
-#include <deque>
 #include <vector>
 
 struct alignas(64) Particle
@@ -44,11 +43,12 @@ struct alignas(64) Particle
     int group_id;
 };
 
+
 std::ostream& operator<<(std::ostream& out, const Particle& p);
 
 class Particles
 {
-    typedef std::deque<Particle, AlignedAllocator<Particle, 64>> ParticlesContainer;
+    typedef std::vector<Particle, AlignedAllocator<Particle, 64>> ParticlesContainer;
 
   public:
     Particles();

@@ -234,7 +234,7 @@ void update_Spitzer_coefficients(Grid& grid, const Config::Parameters& params, S
 // j = (c/4π)*curl(B) lives on faces; averaging the two bracketing faces
 // brings it to the cell centre without widening the stencil.
 // div(Ue): one-cell forward difference — exact for C-grid topology.
-void apply_electron_thermodynamics(Grid& grid, const Config::Parameters& params)
+static void apply_electron_thermodynamics_legacy(Grid& grid, const Config::Parameters& params)
 {
     constexpr double c_4pi           = Constants::c_4pi();
     constexpr double k_B             = Constants::k_B();
@@ -296,6 +296,182 @@ void apply_electron_thermodynamics(Grid& grid, const Config::Parameters& params)
 
                 // ── 3. Update ────────────────────────────────────────────────────────
                 cell.Te = std::max(cell.Te + dTe_joule + dTe_adiabatic, 1e-4);
+            }
+}
+
+void apply_electron_thermodynamics(Grid& grid, const Config::Parameters& params, SolverWorkspace& ws)
+{
+    // Cold electrons carry no internal energy, so there is nothing for the
+    // conservative update to transport and only the local source terms apply.
+    // For every finite-Te run the transported form is the physics: the electron
+    // fluid moves and takes its heat with it, and since eta depends on Te the
+    // local-only form misplaces the resistivity inside a moving front.
+    if (params.cold_electrons_enabled) {
+        apply_electron_thermodynamics_legacy(grid, params);
+        return;
+    }
+
+    constexpr double k_B           = Constants::k_B();
+    constexpr double gamma_minus_1 = 2.0 / 3.0;
+    constexpr double min_Te        = 1.0e-4;
+    constexpr double c_4pi         = Constants::c_4pi();
+    const double     inv_h         = 1.0 / grid.step();
+    const double     dens_cutoff   = params.dens_cutoff;
+    const index_t    nx            = grid.size_x();
+    const index_t    ny            = grid.size_y();
+    const index_t    nz            = grid.size_z();
+    const size_t     count         = static_cast<size_t>(nx) * ny * nz;
+
+    auto idx = [ny, nz](index_t x, index_t y, index_t z) -> size_t {
+        return (static_cast<size_t>(x) * ny + y) * nz + z;
+    };
+
+    ws.electron_energy.resize(count);
+    ws.electron_energy_next.resize(count);
+#pragma omp parallel for collapse(3)
+    for (index_t x = 0; x < nx; ++x)
+        for (index_t y = 0; y < ny; ++y)
+            for (index_t z = 0; z < nz; ++z) {
+                const Cell& cell = grid(x, y, z);
+                ws.electron_energy[idx(x, y, z)] = 1.5 * k_B * cell.NP * cell.Te;
+            }
+
+    // The unsplit donor-cell flux is monotone when the sum of directional
+    // Courant numbers does not exceed one. Subcycling keeps a margin for the
+    // simultaneous pressure-work source without changing Ue during the split
+    // electron-energy update.
+    double max_courant = 0.0;
+#pragma omp parallel for collapse(3) reduction(max : max_courant)
+    for (index_t x = 1; x < nx - 1; ++x)
+        for (index_t y = 1; y < ny - 1; ++y)
+            for (index_t z = 1; z < nz - 1; ++z) {
+                const CellStencil s {grid, x, y, z};
+                const Cell&       c = s.c();
+                const double face_speed_sum = std::max(std::abs(c.UE.x), std::abs(s.xp().UE.x))
+                                              + std::max(std::abs(c.UE.y), std::abs(s.yp().UE.y))
+                                              + std::max(std::abs(c.UE.z), std::abs(s.zp().UE.z));
+                max_courant = std::max(max_courant, params.tau * inv_h * face_speed_sum);
+            }
+    const int    substeps = std::max(1, static_cast<int>(std::ceil(max_courant / 0.45)));
+    const double dt       = params.tau / substeps;
+
+    auto near_floor = [dens_cutoff](const CellStencil& s) {
+        return s.c().NP <= dens_cutoff || s.xm().NP <= dens_cutoff || s.xp().NP <= dens_cutoff
+               || s.ym().NP <= dens_cutoff || s.yp().NP <= dens_cutoff || s.zm().NP <= dens_cutoff
+               || s.zp().NP <= dens_cutoff;
+    };
+
+    for (int substep = 0; substep < substeps; ++substep) {
+        ws.electron_energy_next = ws.electron_energy;
+
+#pragma omp parallel for collapse(3)
+        for (index_t x = 1; x < nx - 1; ++x)
+            for (index_t y = 1; y < ny - 1; ++y)
+                for (index_t z = 1; z < nz - 1; ++z) {
+                    const CellStencil s {grid, x, y, z};
+                    const Cell&       cell = s.c();
+                    if (near_floor(s))
+                        continue;
+
+                    auto specific_energy = [&](index_t i, index_t j, index_t k) {
+                        const Cell& donor = grid(i, j, k);
+                        return ws.electron_energy[idx(i, j, k)] / donor.NP;
+                    };
+                    auto face_flux = [&](double velocity,
+                                         index_t li, index_t lj, index_t lk,
+                                         index_t ri, index_t rj, index_t rk) {
+                        const double ne_face = 0.5 * (grid(li, lj, lk).NP + grid(ri, rj, rk).NP);
+                        const double e_upwind = velocity >= 0.0 ? specific_energy(li, lj, lk)
+                                                                : specific_energy(ri, rj, rk);
+                        return ne_face * velocity * e_upwind;
+                    };
+
+                    const double fx_left  = face_flux(cell.UE.x, x - 1, y, z, x, y, z);
+                    const double fx_right = face_flux(s.xp().UE.x, x, y, z, x + 1, y, z);
+                    const double fy_left  = face_flux(cell.UE.y, x, y - 1, z, x, y, z);
+                    const double fy_right = face_flux(s.yp().UE.y, x, y, z, x, y + 1, z);
+                    const double fz_left  = face_flux(cell.UE.z, x, y, z - 1, x, y, z);
+                    const double fz_right = face_flux(s.zp().UE.z, x, y, z, x, y, z + 1);
+                    const double div_flux = inv_h * ((fx_right - fx_left) + (fy_right - fy_left)
+                                                     + (fz_right - fz_left));
+                    const double div_Ue = inv_h * ((s.xp().UE.x - cell.UE.x)
+                                                   + (s.yp().UE.y - cell.UE.y)
+                                                   + (s.zp().UE.z - cell.UE.z));
+
+                    const double half_c4pi_invh = 0.5 * c_4pi * inv_h;
+                    const double jx = half_c4pi_invh
+                                      * (+(s.yp().B.z - cell.B.z) + (s.xp_yp().B.z - s.xp().B.z)
+                                         - (s.zp().B.y - cell.B.y) - (s.xp_zp().B.y - s.xp().B.y));
+                    const double jy = half_c4pi_invh
+                                      * (+(s.zp().B.x - cell.B.x) + (s.yp_zp().B.x - s.yp().B.x)
+                                         - (s.xp().B.z - cell.B.z) - (s.xp_yp().B.z - s.yp().B.z));
+                    const double jz = half_c4pi_invh
+                                      * (+(s.xp().B.y - cell.B.y) + (s.xp_zp().B.y - s.zp().B.y)
+                                         - (s.yp().B.x - cell.B.x) - (s.yp_zp().B.x - s.zp().B.x));
+
+                    const size_t centre = idx(x, y, z);
+                    const double energy = ws.electron_energy[centre];
+                    const double pressure_work = -gamma_minus_1 * energy * div_Ue;
+                    const double joule = cell.eta * (jx * jx + jy * jy + jz * jz);
+                    const double minimum_energy = 1.5 * k_B * cell.NP * min_Te;
+                    ws.electron_energy_next[centre] =
+                        std::max(energy + dt * (-div_flux + pressure_work + joule), minimum_energy);
+                }
+        ws.electron_energy.swap(ws.electron_energy_next);
+    }
+
+#pragma omp parallel for collapse(3)
+    for (index_t x = 0; x < nx; ++x)
+        for (index_t y = 0; y < ny; ++y)
+            for (index_t z = 0; z < nz; ++z) {
+                Cell& cell = grid(x, y, z);
+                if (cell.NP > dens_cutoff)
+                    cell.Te = std::max(ws.electron_energy[idx(x, y, z)] / (1.5 * k_B * cell.NP), min_Te);
+            }
+}
+
+void sync_electron_energy_after_conduction(const Grid& grid, const Config::Parameters& params,
+                                           SolverWorkspace& ws)
+{
+    if (params.cold_electrons_enabled)
+        return;
+    constexpr double k_B = Constants::k_B();
+    const index_t nx = grid.size_x(), ny = grid.size_y(), nz = grid.size_z();
+    ws.electron_energy.resize(static_cast<size_t>(nx) * ny * nz);
+#pragma omp parallel for collapse(3)
+    for (index_t x = 0; x < nx; ++x)
+        for (index_t y = 0; y < ny; ++y)
+            for (index_t z = 0; z < nz; ++z) {
+                const Cell& cell = grid(x, y, z);
+                const size_t i = (static_cast<size_t>(x) * ny + y) * nz + z;
+                ws.electron_energy[i] = 1.5 * k_B * cell.NP * cell.Te;
+            }
+}
+
+void finalize_electron_temperature_after_density_update(Grid& grid, const Config::Parameters& params,
+                                                        SolverWorkspace& ws)
+{
+    if (params.cold_electrons_enabled)
+        return;
+    constexpr double k_B    = Constants::k_B();
+    constexpr double min_Te = 1.0e-4;
+    const index_t nx = grid.size_x(), ny = grid.size_y(), nz = grid.size_z();
+    const size_t count = static_cast<size_t>(nx) * ny * nz;
+    if (ws.electron_energy.size() != count)
+        return;
+#pragma omp parallel for collapse(3)
+    for (index_t x = 0; x < nx; ++x)
+        for (index_t y = 0; y < ny; ++y)
+            for (index_t z = 0; z < nz; ++z) {
+                Cell& cell = grid(x, y, z);
+                const size_t i = (static_cast<size_t>(x) * ny + y) * nz + z;
+                if (cell.NP <= params.dens_cutoff && params.Spitzer_Te_ref > 0.0) {
+                    cell.Te = params.Spitzer_Te_ref;
+                    ws.electron_energy[i] = 1.5 * k_B * cell.NP * cell.Te;
+                } else {
+                    const double density = std::max(cell.NP, params.dens_cutoff);
+                    cell.Te = std::max(ws.electron_energy[i] / (1.5 * k_B * density), min_Te);
+                }
             }
 }
 

@@ -82,7 +82,7 @@ class Config
         ParticlePushAlg particle_push_alg = ParticlePushAlg::Direct;
         ScatterAlg      scatter_alg = ScatterAlg::Standard;
         GridThreshold   grid_threshold = GridThreshold::Min_Density;
-        double          electron_thermal_conductivity = 0.0;
+        double          electron_thermal_conductivity = 0.0; // Isotropic electron thermal diffusivity chi_e [cm^2/s].
         double          resistivity = 0.0;
         double          Spitzer_Te_ref = 0.0; // Reference temperature (K) at which resistivity is defined.
                                         // eta(Te) = resistivity * (Spitzer_Te_ref / Te)^1.5

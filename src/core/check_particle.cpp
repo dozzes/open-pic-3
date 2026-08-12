@@ -10,10 +10,15 @@
 #include <fmt/core.h>
 #include <fmt/ostream.h>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <cmath>
 #include <omp.h>
 #include <stdexcept>
+
+namespace {
+std::mutex lua_access_mutex;
+}
 
 /*********************************************************
  * Check if particle is active.                           *
@@ -30,11 +35,15 @@ bool is_particle_can_scatter(Particles& particles, index_t p, const Grid& grid, 
     const index_t        pi              = to_idx((particle.r.x + dr.x), h);
     const index_t        pj              = to_idx((particle.r.y + dr.y), h);
     const index_t        pk              = to_idx((particle.r.z + dr.z), h);
-    const PIC::CellState home_cell_state = grid(pi, pj, pk).state();
 
     const int kd = 1;
     if (pi < kd || pi >= (grid.size_x() - kd) || pj < kd || pj >= (grid.size_y() - kd) || pk < kd
-        || pk >= (grid.size_z() - kd) || home_cell_state == PIC::cs_absorptive) {
+        || pk >= (grid.size_z() - kd)) {
+        particles.remove_later(p);
+        return false;
+    }
+
+    if (grid(pi, pj, pk).state() == PIC::cs_absorptive) {
         particles.remove_later(p);
         return false;
     }
@@ -63,15 +72,56 @@ bool is_particle_can_move(Particles& particles, index_t p, const Grid& grid)
     if (home_cell_state == PIC::cs_custom) {
         bool valid = false;
 
-#pragma omp critical(lua_access)
         {
+            const std::lock_guard<std::mutex> lock(lua_access_mutex);
             valid = lua_validate_particle(particle);
         }
 
         return valid;
     }
 
-    // never reach here
+    return false;
+}
+
+bool is_particle_can_move_standard(Particles& particles, index_t p, const Grid& grid)
+{
+    if (particles.is_inactive(p))
+        return false;
+
+    const double h = PIC::Config::h();
+    Particle& particle = particles[p];
+    const index_t pi = to_idx(particle.r.x, h);
+    const index_t pj = to_idx(particle.r.y, h);
+    const index_t pk = to_idx(particle.r.z, h);
+
+    // This is the dr=0 specialization of is_particle_can_scatter(). Check
+    // bounds before the grid lookup: negative coordinates wrap in index_t.
+    constexpr index_t guard = 1;
+    if (pi < guard || pi >= grid.size_x() - guard || pj < guard || pj >= grid.size_y() - guard || pk < guard
+        || pk >= grid.size_z() - guard) {
+        particles.remove_later(p);
+        return false;
+    }
+
+    const PIC::CellState home_cell_state = grid(pi, pj, pk).state();
+    if (home_cell_state == PIC::cs_absorptive) {
+        particles.remove_later(p);
+        return false;
+    }
+    if (home_cell_state == PIC::cs_active)
+        return true;
+
+    if (home_cell_state == PIC::cs_custom) {
+        bool valid = false;
+
+        {
+            const std::lock_guard<std::mutex> lock(lua_access_mutex);
+            valid = lua_validate_particle(particle);
+        }
+
+        return valid;
+    }
+
     return false;
 }
 

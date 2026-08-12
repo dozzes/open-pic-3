@@ -41,7 +41,7 @@ const Particle& Particles::operator[](index_t p) const
 
 Particle& Particles::operator[](index_t p)
 {
-    return data_.at(p);
+    return data_[p];
 }
 
 const Particle& Particles::at(index_t p) const

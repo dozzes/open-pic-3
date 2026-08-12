@@ -2,6 +2,9 @@
 #include "config/constants.h"
 #include "config/diagnostics.h"
 #include "core/gather_scatter.h"
+#include "core/check_particle.h"
+#include "core/electron_model.h"
+#include "core/solver_workspace.h"
 #include "grid/grid.h"
 #include "core/heat_solver.h"
 #include "mpi/mpi_runtime.h"
@@ -870,6 +873,41 @@ void test_Thomas_vs_dense()
         expect_near("Thomas_vs_dense.x_" + std::to_string(r), T_new[first + r], x[r], 1.0e-10, 1.0e-12);
 }
 
+// With variable electron density, the heat sweep must conserve
+// sum(n_e*T_e) when the boundary heat flux is zero.  This is the discrete
+// electron internal energy up to the constant factor (3/2)k_B.
+void test_Thomas_weighted_energy_conservation()
+{
+    const int K = 12;
+    const int first = 2;
+    const int last = K - 3;
+    const double coeff = 0.4;
+
+    std::vector<double> density(K, 1.0);
+    std::vector<double> transport(K, 0.0);
+    std::vector<double> T_old(K, 1.0);
+    for (int k = first; k <= last; ++k) {
+        density[k] = 0.7 + 0.15 * k;
+        transport[k] = density[k];
+    }
+    T_old[5] = 3.0;
+    T_old[6] = 2.0;
+
+    std::vector<double> T_new = T_old;
+    std::vector<double> p_buf, q_buf;
+    PIC::detail::run_Thomas(
+        transport, T_old, T_new, first, last, coeff, p_buf, q_buf, &density);
+
+    double energy_old = 0.0;
+    double energy_new = 0.0;
+    for (int k = first; k <= last; ++k) {
+        energy_old += density[k] * T_old[k];
+        energy_new += density[k] * T_new[k];
+    }
+    expect_near("Thomas_weighted.energy", energy_new, energy_old, 1.0e-12);
+    expect_true("Thomas_weighted.diffuses", T_new[5] < T_old[5] && T_new[4] > T_old[4]);
+}
+
 // to_idx maps position -> home node index for each staggering offset;
 // these are the exact conventions the gather/scatter stencils rely on.
 void test_to_idx_centering()
@@ -911,6 +949,82 @@ void test_rnd_range()
     expect_true("rnd_range.default_unit", unit_in_bounds);
 }
 
+void test_electron_energy_advection()
+{
+    reset_test_config(1.0, 0.2);
+    auto& params = PIC::Config::parameters();
+    params.cold_electrons_enabled = false;
+    params.dens_cutoff = 0.01;
+
+    Grid grid(10, 8, 8, 1.0);
+    for (index_t i = 0; i < grid.size_x(); ++i)
+        for (index_t j = 0; j < grid.size_y(); ++j)
+            for (index_t k = 0; k < grid.size_z(); ++k) {
+                Cell& cell = grid(i, j, k);
+                cell.NP = 1.0;
+                cell.Te = 1.0;
+                cell.eta = 0.0;
+                cell.B = DblVector(0.0, 0.0, 0.0);
+                cell.UE = DblVector(0.5, 0.0, 0.0);
+            }
+    grid(4, 4, 4).Te = 2.0;
+
+    auto pulse_moments = [&]() {
+        double amount = 0.0;
+        double first = 0.0;
+        for (index_t i = 1; i < grid.size_x() - 1; ++i)
+            for (index_t j = 1; j < grid.size_y() - 1; ++j)
+                for (index_t k = 1; k < grid.size_z() - 1; ++k) {
+                    const double excess = grid(i, j, k).Te - 1.0;
+                    amount += excess;
+                    first += i * excess;
+                }
+        return std::pair<double, double>(amount, first / amount);
+    };
+
+    const auto before = pulse_moments();
+    PIC::SolverWorkspace workspace;
+    PIC::apply_electron_thermodynamics(grid, params, workspace);
+    const auto after = pulse_moments();
+
+    expect_near("electron_advection.excess_conserved", after.first, before.first, 1.0e-12);
+    expect_near("electron_advection.centroid", after.second, before.second + 0.1, 1.0e-12);
+
+    // A spatially uniform temperature must remain exactly uniform under a
+    // divergence-free uniform electron flow.
+    for (index_t i = 0; i < grid.size_x(); ++i)
+        for (index_t j = 0; j < grid.size_y(); ++j)
+            for (index_t k = 0; k < grid.size_z(); ++k)
+                grid(i, j, k).Te = 3.0;
+    PIC::apply_electron_thermodynamics(grid, params, workspace);
+    expect_near("electron_advection.uniform", grid(5, 4, 4).Te, 3.0, 1.0e-12);
+
+    // The transported internal energy, not Te itself, survives the subsequent
+    // quasineutral density update. Doubling n at fixed cell energy must halve T.
+    PIC::sync_electron_energy_after_conduction(grid, params, workspace);
+    grid(5, 4, 4).NP = 2.0;
+    PIC::finalize_electron_temperature_after_density_update(grid, params, workspace);
+    expect_near("electron_advection.density_renormalization", grid(5, 4, 4).Te, 1.5, 1.0e-12);
+}
+
+void test_particle_can_move_single_lookup_path()
+{
+    reset_test_config(1.0, 0.1);
+    Grid grid(6, 6, 6, 1.0);
+    Particles particles;
+    particles.resize(3);
+    particles.set(0, 0, 2.25, 2.25, 2.25, 0.0, 0.0, 0.0, 1.0);
+    particles.set(1, 0, -0.25, 2.25, 2.25, 0.0, 0.0, 0.0, 1.0);
+    particles.set(2, 0, 3.25, 3.25, 3.25, 0.0, 0.0, 0.0, 1.0);
+    grid(3, 3, 3).set_state(PIC::cs_absorptive);
+
+    expect_true("particle_can_move.active", is_particle_can_move_standard(particles, 0, grid));
+    expect_true("particle_can_move.negative_rejected", !is_particle_can_move_standard(particles, 1, grid));
+    expect_true("particle_can_move.negative_marked", particles.is_inactive(1));
+    expect_true("particle_can_move.absorptive_rejected", !is_particle_can_move_standard(particles, 2, grid));
+    expect_true("particle_can_move.absorptive_marked", particles.is_inactive(2));
+}
+
 // An escaped exception (e.g. the CFL abort thrown by move_particles_half_time)
 // must show up as a named FAIL, not as a silent process abort with no output.
 void run_test(const char* name, void (*test_fn)())
@@ -942,8 +1056,11 @@ int main()
     run_test("gather_partition_of_unity", test_gather_partition_of_unity);
     run_test("scatter_face_velocity", test_scatter_face_velocity);
     run_test("Thomas_vs_dense", test_Thomas_vs_dense);
+    run_test("Thomas_weighted_energy_conservation", test_Thomas_weighted_energy_conservation);
     run_test("to_idx_centering", test_to_idx_centering);
     run_test("rnd_range", test_rnd_range);
+    run_test("electron_energy_advection", test_electron_energy_advection);
+    run_test("particle_can_move_single_lookup_path", test_particle_can_move_single_lookup_path);
     run_test("mpi_serial_defaults_and_noop_reduction", test_mpi_serial_defaults_and_noop_reduction);
     run_test("simulate_serial_smoke", test_simulate_serial_smoke);
 

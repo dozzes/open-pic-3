@@ -22,7 +22,8 @@ inline void run_Thomas(const std::vector<double>& chi,
                        int                        last,
                        double                     coeff,
                        std::vector<double>&       p,
-                       std::vector<double>&       q)
+                       std::vector<double>&       q,
+                       const std::vector<double>* capacity = nullptr)
 {
     if (last < first)
         return;
@@ -37,11 +38,14 @@ inline void run_Thomas(const std::vector<double>& chi,
     auto get_chi_face = [&](int k1, int k2) {
         return 2.0 * (chi[k1] * chi[k2]) / (chi[k1] + chi[k2] + 1e-20);
     };
+    auto get_capacity = [&](int k) {
+        return capacity == nullptr ? 1.0 : std::max((*capacity)[k], 1e-30);
+    };
 
     {
         const int    k   = first;
-        const double ak  = -coeff * get_chi_face(k - 1, k);
-        const double ck  = -coeff * get_chi_face(k, k + 1);
+        const double ak  = -coeff * get_chi_face(k - 1, k) / get_capacity(k);
+        const double ck  = -coeff * get_chi_face(k, k + 1) / get_capacity(k);
         const double bk  = 1.0 - ak - ck;
         const double rhs = T_old[k] - ak * T_old[k - 1];
         p[0]             = -ck / bk;
@@ -50,8 +54,8 @@ inline void run_Thomas(const std::vector<double>& chi,
 
     for (int k = first + 1; k < last; ++k) {
         const int n  = k - first;
-        double    ak = -coeff * get_chi_face(k - 1, k);
-        double    ck = -coeff * get_chi_face(k, k + 1);
+        double    ak = -coeff * get_chi_face(k - 1, k) / get_capacity(k);
+        double    ck = -coeff * get_chi_face(k, k + 1) / get_capacity(k);
         double    bk = 1.0 - ak - ck;
         double    m  = bk + ak * p[n - 1];
         p[n]         = -ck / m;
@@ -60,8 +64,8 @@ inline void run_Thomas(const std::vector<double>& chi,
 
     if (K == 1) {
         const int    k  = first;
-        const double ak = -coeff * get_chi_face(k - 1, k);
-        const double ck = -coeff * get_chi_face(k, k + 1);
+        const double ak = -coeff * get_chi_face(k - 1, k) / get_capacity(k);
+        const double ck = -coeff * get_chi_face(k, k + 1) / get_capacity(k);
         const double bk = 1.0 - ak - ck;
         T_new[k]        = (T_old[k] - ak * T_old[k - 1] - ck * T_old[k + 1]) / bk;
         return;
@@ -70,8 +74,8 @@ inline void run_Thomas(const std::vector<double>& chi,
     {
         const int k   = last;
         const int n   = K - 1;
-        double    ak  = -coeff * get_chi_face(k - 1, k);
-        double    ck  = -coeff * get_chi_face(k, k + 1);
+        double    ak  = -coeff * get_chi_face(k - 1, k) / get_capacity(k);
+        double    ck  = -coeff * get_chi_face(k, k + 1) / get_capacity(k);
         double    bk  = 1.0 - ak - ck;
         double    rhs = T_old[k] - ck * T_old[k + 1];
         T_new[k]      = (rhs - ak * q[n - 1]) / (bk + ak * p[n - 1]);
@@ -108,23 +112,24 @@ class HeatSolver
         const int ny = (int)grid.size_y();
         const int nz = (int)grid.size_z();
 
-        // 1. Snapshot of thermal conductivity with vacuum-cell protection.
+        // Conservative heat flux with constant isotropic thermal diffusivity
+        // chi_base [cm^2/s]: C_e dT/dt = div(C_e chi_base grad T), where
+        // C_e=(3/2)n_e k_B.  The common constant cancels, so the transport
+        // coefficient and heat capacity below are both proportional to n_e.
         std::vector<double> chi_snap((size_t)nx * ny * nz);
+        std::vector<double> capacity_snap((size_t)nx * ny * nz);
         const double        dens_cutoff = Config::dens_cutoff();
 #pragma omp parallel for collapse(3) schedule(static)
         for (int ix = 0; ix < nx; ++ix) {
             for (int iy = 0; iy < ny; ++iy) {
                 for (int iz = 0; iz < nz; ++iz) {
                     const Cell& c = grid(ix, iy, iz);
-                    // No plasma → no thermal conductivity.
+                    // No plasma → no electron heat flux.
                     // Using dens_cutoff (same floor as set_threshold) prevents
                     // heat diffusion into vacuum cells and Te runaway there.
-                    if (c.NP < dens_cutoff) {
-                        chi_snap[(ix * ny + iy) * nz + iz] = 0.0;
-                    } else {
-                        double local_chi                   = c.Te / (c.eta + 1e-12);
-                        chi_snap[(ix * ny + iy) * nz + iz] = std::clamp(local_chi, 1e-6, 100.0);
-                    }
+                    const size_t idx = (ix * ny + iy) * nz + iz;
+                    chi_snap[idx] = c.NP < dens_cutoff ? 0.0 : c.NP;
+                    capacity_snap[idx] = std::max(c.NP, dens_cutoff);
                 }
             }
         }
@@ -134,18 +139,23 @@ class HeatSolver
 
         // Axis order also alternates each step.
         if (step % 2 == 0) {
-            solve_sweep(grid, chi_snap, coeff, 0, flip);
-            solve_sweep(grid, chi_snap, coeff, 1, flip);
-            solve_sweep(grid, chi_snap, coeff, 2, flip);
+            solve_sweep(grid, chi_snap, capacity_snap, coeff, 0, flip);
+            solve_sweep(grid, chi_snap, capacity_snap, coeff, 1, flip);
+            solve_sweep(grid, chi_snap, capacity_snap, coeff, 2, flip);
         } else {
-            solve_sweep(grid, chi_snap, coeff, 2, flip);
-            solve_sweep(grid, chi_snap, coeff, 1, flip);
-            solve_sweep(grid, chi_snap, coeff, 0, flip);
+            solve_sweep(grid, chi_snap, capacity_snap, coeff, 2, flip);
+            solve_sweep(grid, chi_snap, capacity_snap, coeff, 1, flip);
+            solve_sweep(grid, chi_snap, capacity_snap, coeff, 0, flip);
         }
     }
 
   private:
-    static void solve_sweep(Grid& grid, const std::vector<double>& chi_snap, double coeff, int dir, bool flip)
+    static void solve_sweep(Grid& grid,
+                            const std::vector<double>& chi_snap,
+                            const std::vector<double>& capacity_snap,
+                            double coeff,
+                            int dir,
+                            bool flip)
     {
         const int nx = (int)grid.size_x();
         const int ny = (int)grid.size_y();
@@ -168,7 +178,7 @@ class HeatSolver
 
 #pragma omp parallel
         {
-            std::vector<double> chi_l(K_max), T_old(K_max), T_new(K_max);
+            std::vector<double> chi_l(K_max), capacity_l(K_max), T_old(K_max), T_new(K_max);
             std::vector<double> p_buf(K_max), q_buf(K_max); // run_Thomas scratch, reused per line
 #pragma omp for collapse(2) schedule(static)
             for (int i = 2; i < I_max - 2; ++i) {
@@ -190,11 +200,14 @@ class HeatSolver
                         }
 
                         T_old[k] = grid(ix, iy, iz).Te;
-                        chi_l[k] = chi_snap[(ix * ny + iy) * nz + iz];
+                        const size_t idx = (ix * ny + iy) * nz + iz;
+                        chi_l[k] = chi_snap[idx];
+                        capacity_l[k] = capacity_snap[idx];
                     }
 
                     if (flip) {
                         std::reverse(chi_l.begin(), chi_l.end());
+                        std::reverse(capacity_l.begin(), capacity_l.end());
                         std::reverse(T_old.begin(), T_old.end());
                     }
 
@@ -202,7 +215,7 @@ class HeatSolver
 
                     const int first = 2;
                     const int last  = K_max - 3;
-                    detail::run_Thomas(chi_l, T_old, T_new, first, last, coeff, p_buf, q_buf);
+                    detail::run_Thomas(chi_l, T_old, T_new, first, last, coeff, p_buf, q_buf, &capacity_l);
 
                     if (flip) {
                         std::reverse(T_new.begin(), T_new.end());

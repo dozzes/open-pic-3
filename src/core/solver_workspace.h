@@ -32,6 +32,12 @@ struct SolverWorkspace
     std::vector<double> te_smooth;
     std::vector<double> te_pass_a;
     std::vector<double> te_pass_b;
+
+    // Conservative electron internal-energy transport. Values include the
+    // physical factor (3/2)*n*k_B*T and persist across the ion-density
+    // update so Te can be reconstructed with the new quasineutral density.
+    std::vector<double> electron_energy;
+    std::vector<double> electron_energy_next;
 };
 
 } // namespace PIC
