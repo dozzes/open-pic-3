@@ -2,11 +2,6 @@ param(
     [string]$OpenPic = "",
     [string]$Stamp = (Get-Date -Format "yyyyMMdd_HHmmss"),
     [string[]]$Case,
-    [int]$TimeSteps = 2,
-    [double]$BreakTimes = 0.8,
-    [int]$CloudPartsOnStep = 3,
-    [int]$BackgrPartsOnStep = 1,
-    [double]$H_R0 = 4.0,
     [switch]$KeepArtifacts
 )
 
@@ -69,20 +64,37 @@ $allCases = @(
         Expectation = "DivB"
         DivBTolerance = 1e-3
     },
+    # The remaining 04_VERIFICATION cases. "None" means the run is checked for a
+    # clean exit and a parseable whole-grid dump only -- the physics each one
+    # asserts is evaluated from its own diagnostics, not by Measure-GridMetrics.
     [pscustomobject]@{
-        Name = "magnetized-cloud-expansion"
-        Main = "sim\tasks\01_BASELINE\MA2_D44_UNIF_COLD_LOWRES\main.lua"
+        Name = "inflow-density-conservation"
+        Main = "sim\tasks\04_VERIFICATION\INFLOW_DENSITY_CONSERVATION\main.lua"
         Expectation = "None"
     },
     [pscustomobject]@{
-        Name = "pstd-baseline-smoke"
-        Main = "sim\tasks\01_BASELINE\MA2_D44_UNIF_COLD_PSTD\main.lua"
+        Name = "ion-beam-resonant"
+        Main = "sim\tasks\04_VERIFICATION\ION_BEAM_RESONANT\main.lua"
         Expectation = "None"
-        MaxTimeSteps = 1
     },
     [pscustomobject]@{
-        Name = "background-flow-dipole"
-        Main = "sim\tasks\03_DIPOLE\MA15_D0P8_DIP_EQUAT_COLD_BG7P3\main.lua"
+        Name = "hybrid-condition-valid"
+        Main = "sim\tasks\04_VERIFICATION\HYBRID_CONDITION_H_GT_CWPI\VALID\main.lua"
+        Expectation = "None"
+    },
+    [pscustomobject]@{
+        Name = "hybrid-condition-violated"
+        Main = "sim\tasks\04_VERIFICATION\HYBRID_CONDITION_H_GT_CWPI\VIOLATED\main.lua"
+        Expectation = "None"
+    },
+    [pscustomobject]@{
+        Name = "whistler-dispersion-coarse"
+        Main = "sim\tasks\04_VERIFICATION\WHISTLER_DISPERSION\COARSE\main.lua"
+        Expectation = "None"
+    },
+    [pscustomobject]@{
+        Name = "whistler-dispersion-fine"
+        Main = "sim\tasks\04_VERIFICATION\WHISTLER_DISPERSION\FINE\main.lua"
         Expectation = "None"
     }
 )
@@ -100,38 +112,16 @@ if ($Case -and $Case.Count -gt 0) {
 function Copy-TaskForRun {
     param(
         [string]$SourceMain,
-        [string]$TargetDir,
-        [bool]$ShortRun,
-        [int]$CaseTimeSteps
+        [string]$TargetDir
     )
 
+    # Every case here is a 04_VERIFICATION case, and each one already sets the
+    # grid, particle count and duration its assertion needs. Copy them verbatim:
+    # shortening a verification run invalidates exactly the physics it measures.
     New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
     $sourceDir = Split-Path -Parent $SourceMain
     Get-ChildItem -LiteralPath $sourceDir -File | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $TargetDir $_.Name) -Force
-    }
-
-    if ($ShortRun) {
-        $targetMain = Join-Path $TargetDir "main.lua"
-        $taskName = Split-Path -Leaf $sourceDir
-        $content = Get-Content -LiteralPath $targetMain -Raw
-
-        $content = Set-LuaAssignment -Content $content -Name "break_times" -Value "$BreakTimes" -SourceName $taskName
-        $content = Set-LuaAssignment -Content $content -Name "h_R0" -Value "$H_R0" -SourceName $taskName
-        $content = Set-LuaAssignment -Content $content -Name "cloud_parts_on_step" -Value "$CloudPartsOnStep" -SourceName $taskName
-        $content = Set-LuaAssignment -Content $content -Name "backgr_parts_on_step" -Value "$BackgrPartsOnStep" -SourceName $taskName
-        $content = Set-LuaAssignment -Content $content -Name "cloud_jitter_enabled" -Value "false" -SourceName $taskName -Optional
-        $content = Set-LuaAssignment -Content $content -Name "backgr_jitter_enabled" -Value "false" -SourceName $taskName -Optional
-        $content = Set-LuaAssignment -Content $content -Name "pstd_quick_test_steps" -Value "$CaseTimeSteps" -SourceName $taskName -Optional
-
-        $content += @"
-
--- Verification benchmark harness limits. Original task file is unchanged.
-pic_parameters.time_steps = math.min(pic_parameters.time_steps, $CaseTimeSteps)
-pic_parameters.save_time_steps = 1
-"@
-
-        Set-Content -LiteralPath $targetMain -Value $content -Encoding UTF8
     }
 }
 
@@ -153,12 +143,7 @@ foreach ($caseSpec in $allCases) {
     $runDir = Join-Path $parentDir ("VV_{0}_{1}" -f $caseSpec.Name, $Stamp)
     $logPath = Join-Path $runDir "openpic.log"
 
-    $shortRun = ($caseSpec.Main -notmatch "04_VERIFICATION")
-    $caseTimeSteps = $TimeSteps
-    if ($caseSpec.PSObject.Properties.Name -contains "MaxTimeSteps") {
-        $caseTimeSteps = [Math]::Min($caseTimeSteps, [int]$caseSpec.MaxTimeSteps)
-    }
-    Copy-TaskForRun -SourceMain $sourceMain -TargetDir $runDir -ShortRun $shortRun -CaseTimeSteps $caseTimeSteps
+    Copy-TaskForRun -SourceMain $sourceMain -TargetDir $runDir
 
     Write-Host ""
     Write-Host "== $($caseSpec.Name) =="

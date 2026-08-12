@@ -83,7 +83,9 @@ function Set-LuaAssignment {
         [switch]$Optional
     )
 
-    $pattern = "(?m)^(\s*$Name\s*=\s*).+$"
+    # Escaped so dotted groups-schema names ("state.braking_times") match
+    # literally instead of letting the dot stand for any character.
+    $pattern = "(?m)^(\s*" + [regex]::Escape($Name) + "\s*=\s*).+$"
     if ($Content -notmatch $pattern) {
         if (-not $Optional) {
             Write-Warning "${SourceName}: no line matched '$Name = ...'; original value left in effect"

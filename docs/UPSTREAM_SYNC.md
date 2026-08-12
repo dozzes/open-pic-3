@@ -69,7 +69,8 @@ copy. `3994922` already did exactly that to the GCC 15 fixes once.
 | `src/mpi/mpi_runtime.cpp` | `[[maybe_unused]]` on `allreduce_density` and `abort` (unused when MPI is off) |
 | `src/lua/bind_to_lua.cpp` | the unused `check_sol_result` helper is deleted (`-Wunused-function`) |
 | `3rdparty/lua-5.4.8/CMakeLists.txt`, `3rdparty/sol2-3.3.0/include/sol/optional_implementation.hpp` | GCC 15 fixes with no upstream counterpart — never overwrite |
-| `tools/Run-MpiTaskGridChecks.ps1` | points at `open-pic_mpi.exe` |
+| `tools/Run-MpiTaskGridChecks.ps1` | points at `open-pic_mpi.exe`; overrides `state.braking_times` / `state.pstd_quick_test_steps` only — per-group settings live inside `state.groups[]` and are left to the case file |
+| `tools/Run-VerificationBenchmarks.ps1` | case manifest lists the 13 `04_VERIFICATION` cases this repository ships and copies each verbatim (no shortening) |
 | `sim/lib/README.md`, `sim/lib/groups/README.md` | upstream points them at case families and notes that exist only in the development repository |
 | `sim/tasks/MPI_Tests/` | five cases with no upstream counterpart; each is an upstream case shortened for serial-vs-MPI grid checks |
 | `README.md`, `docs/`, `CONTRIBUTING.md`, `CITATION.cff` | release documentation |

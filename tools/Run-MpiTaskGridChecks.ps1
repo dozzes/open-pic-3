@@ -3,9 +3,6 @@ param(
     [int]$MpiRanks = 2,
     [int]$TimeSteps = 2,
     [double]$BreakTimes = 0.8,
-    [int]$CloudPartsOnStep = 3,
-    [int]$BackgrPartsOnStep = 1,
-    [double]$H_R0 = 4.0,
     [switch]$KeepPassedArtifacts,
     [string[]]$TaskMain
 )
@@ -58,13 +55,21 @@ function Convert-ToShortCase {
     $taskName = Split-Path -Leaf (Split-Path -Parent $SourceMain)
     $content = Get-Content -LiteralPath $SourceMain -Raw
 
-    $content = Set-LuaAssignment -Content $content -Name "break_times" -Value "$BreakTimes" -SourceName $taskName
-    $content = Set-LuaAssignment -Content $content -Name "h_R0" -Value "$H_R0" -SourceName $taskName
-    $content = Set-LuaAssignment -Content $content -Name "cloud_parts_on_step" -Value "$CloudPartsOnStep" -SourceName $taskName
-    $content = Set-LuaAssignment -Content $content -Name "backgr_parts_on_step" -Value "$BackgrPartsOnStep" -SourceName $taskName
-    $content = Set-LuaAssignment -Content $content -Name "cloud_jitter_enabled" -Value "false" -SourceName $taskName -Optional
-    $content = Set-LuaAssignment -Content $content -Name "backgr_jitter_enabled" -Value "false" -SourceName $taskName -Optional
-    $content = Set-LuaAssignment -Content $content -Name "pstd_quick_test_steps" -Value "$TimeSteps" -SourceName $taskName -Optional
+    # The MPI_Tests cases are already authored short for this harness: small grid
+    # (state.h_over_RL), low per-group macro_on_step, and the step clamp below.
+    # Only the two knobs that are plain top-level assignments are overridden here
+    # -- per-group settings live inside state.groups[] and are not rewritten;
+    # change them in the case file instead.
+    $content = Set-LuaAssignment -Content $content -Name "state.braking_times" -Value "$BreakTimes" -SourceName $taskName
+
+    # Only the PSTD case sets this to a number; the FDTD cases pin it to nil and
+    # physics.derive_scales ignores it there. Leave those alone so the params log
+    # keeps reporting what the case actually declared.
+    if ($content -match "(?m)^\s*state\.pstd_quick_test_steps\s*=\s*nil\s*$") {
+        # nothing to override
+    } else {
+        $content = Set-LuaAssignment -Content $content -Name "state.pstd_quick_test_steps" -Value "$TimeSteps" -SourceName $taskName -Optional
+    }
 
     $content += @"
 
