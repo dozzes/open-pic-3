@@ -182,20 +182,29 @@ void save_grid(const GridT& grid, const DensGridT& dens_grid, const std::string&
 
         const size_t m = 1;
 
-        if (Config::save_grid_x_plains()) {
-            PlainFilter grid_filter(group_name, PlainFilter::X, 0);
-            save_grid_levels(grid, dens_grid, grid_filter, m, grid.size_x() - m);
-        }
+        // A direction is written either whole -- one file per level, the volume
+        // sliced -- or as the single level the case named. Naming one is what a
+        // long series does: only the slice through the beam is ever read back,
+        // and writing the other few hundred levels of it costs more than the
+        // rest of the save step put together.
+        auto save_direction = [&](PlainFilter::Plain plain, index_t size, int only_level) {
+            if (only_level >= 0) {
+                PlainFilter grid_filter(group_name, plain, (index_t)only_level);
+                save_subgrid(grid, dens_grid, grid_filter);
+            } else {
+                PlainFilter grid_filter(group_name, plain, 0);
+                save_grid_levels(grid, dens_grid, grid_filter, m, size - m);
+            }
+        };
 
-        if (Config::save_grid_y_plains()) {
-            PlainFilter grid_filter(group_name, PlainFilter::Y, 0);
-            save_grid_levels(grid, dens_grid, grid_filter, m, grid.size_y() - m);
-        }
+        if (Config::save_grid_x_plains())
+            save_direction(PlainFilter::X, grid.size_x(), Config::save_grid_x_plain_index());
 
-        if (Config::save_grid_z_plains()) {
-            PlainFilter grid_filter(group_name, PlainFilter::Z, 0);
-            save_grid_levels(grid, dens_grid, grid_filter, m, grid.size_z() - m);
-        }
+        if (Config::save_grid_y_plains())
+            save_direction(PlainFilter::Y, grid.size_y(), Config::save_grid_y_plain_index());
+
+        if (Config::save_grid_z_plains())
+            save_direction(PlainFilter::Z, grid.size_z(), Config::save_grid_z_plain_index());
 
         if (Config::save_whole_grid()) {
             SaveAllGrid grid_filter(group_name);

@@ -241,7 +241,7 @@ void set_boundary_conditions(const std::string& lua_func_name, DensityGrid& dg)
         // Pass dg directly, sol2 handles the reference
         ScriptBridge::Call<void>(get_lua_state(), lua_func_name, dg);
     } catch (const std::exception& e) {
-        fmt::print("Lua error in '{}': {}\n", lua_func_name, e.what());
+        console_write(fmt::format("Lua error in '{}': {}\n", lua_func_name, e.what()));
         throw_boundary_error(lua_func_name);
     }
 }
@@ -251,7 +251,7 @@ void set_boundary_conditions(const std::string& lua_func_name, DensityGrid& dg, 
     try {
         ScriptBridge::Call<void>(get_lua_state(), lua_func_name, dg, group_name);
     } catch (const std::exception& e) {
-        fmt::print("Lua error in '{}': {}\n", lua_func_name, e.what());
+        console_write(fmt::format("Lua error in '{}': {}\n", lua_func_name, e.what()));
         throw_boundary_error(lua_func_name);
     }
 }

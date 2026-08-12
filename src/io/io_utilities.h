@@ -7,9 +7,11 @@
 
 #include <omp.h>
 #include <string>
+#include <string_view>
 #include <iostream>
 #include <fstream>
 #include <iomanip>
+#include <sstream>
 #include <cstdio>
 
 /************************************************************************/
@@ -33,6 +35,18 @@ void print_console_error(const std::string& message);
 void print_simulation_progress(index_t step, index_t total_steps);
 void finish_simulation_progress();
 std::string format_duration(double seconds);
+
+// The one way anything reaches the console while a run is in progress -- the
+// engine's own messages, and Lua's `print` and `io.write`, which bind_to_lua
+// redirects here. The progress bar occupies the terminal's last line and is
+// rewritten in place, so a message sent straight to stdout lands on top of it
+// and both come out unreadable; this wipes the bar, puts the message on a line
+// of its own, and draws the bar again underneath.
+//
+// Text is held back until it ends in a newline, because a caller may build one
+// line from several pieces (sim/lib/print_mpi.lua writes one argument at a
+// time) and half a line must not be published with the bar on top of it.
+void console_write(std::string_view text);
 
 /************************************************************************/
 /* messaging functions                                                  */
@@ -58,6 +72,9 @@ inline bool should_print_step_marker()
     return verbosity_level() >= 1;
 }
 
+// Console-bound output goes through console_write so that it cannot collide
+// with the progress bar; a caller that named a file stream still gets its own
+// stream, which is how log() writes the same message to both.
 template <class MsgT> void print_tm(const MsgT& msg, std::ostream& os = std::cout)
 {
     if (PIC::Config::process_rank() != 0 || !should_print_tm())
@@ -67,7 +84,11 @@ template <class MsgT> void print_tm(const MsgT& msg, std::ostream& os = std::cou
     static size_t time_steps_width = fmt::formatted_size("{}", PIC::Config::time_steps());
 
     // {0:>{1}} -> Argument 0 (seconds), right-aligned, width from Argument 1 (width)
-    fmt::print(os, "{:>{}} sec: {}\n", elapsed_seconds(), time_steps_width, msg);
+    const std::string line = fmt::format("{:>{}} sec: {}\n", elapsed_seconds(), time_steps_width, msg);
+    if (&os == &std::cout)
+        console_write(line);
+    else
+        os << line;
 }
 
 template <class MsgPrefixT, class MsgSuffixT>
@@ -77,12 +98,25 @@ void print_tm(const MsgPrefixT& msg_prefix, const MsgSuffixT& msg_suffix, std::o
         return;
 
     static size_t time_steps_width = fmt::formatted_size("{}", PIC::Config::time_steps());
-    fmt::print(os, "{:>{}} sec: {}{}\n", elapsed_seconds(), time_steps_width, msg_prefix, msg_suffix);
+    const std::string line
+        = fmt::format("{:>{}} sec: {}{}\n", elapsed_seconds(), time_steps_width, msg_prefix, msg_suffix);
+    if (&os == &std::cout)
+        console_write(line);
+    else
+        os << line;
 }
 
+// Formatted through a stream rather than fmt, because callers pass whatever has
+// an operator<< and log() sends the same message to a file as well.
 template <class MsgT> void print(const MsgT& msg, std::ostream& os = std::cout)
 {
-    os << "\n" << msg << std::endl;
+    if (&os == &std::cout) {
+        std::ostringstream text;
+        text << "\n" << msg << "\n";
+        console_write(text.str());
+    } else {
+        os << "\n" << msg << std::endl;
+    }
 }
 
 /************************************************************************/
@@ -104,7 +138,7 @@ template <class MsgT> void log(const MsgT& msg, bool duplicate_on_stdout = true)
     if (!ofs_log) {
         char error_msg[200];
         sprintf(error_msg, "Can't open \"%s\" file.", log_file_name);
-        std::cout << error_msg;
+        console_write(error_msg);
         return;
     }
 

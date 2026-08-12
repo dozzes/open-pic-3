@@ -81,12 +81,15 @@ void smooth_te_binomial(const Grid& grid, SolverWorkspace& ws, int passes)
 // The ratio form is dimensionally consistent: eta [s], Te_ref/Te [dimensionless].
 // When Te_ref == 0 the scaling is disabled and eta = eta_ref everywhere.
 //
-// Cells below dens_cutoff have been filled artificially by set_threshold.
-// Te is unphysical there and must be pinned to Te_ref to prevent runaway
-// via dTe ~ eta * j^2 / NP with NP at its artificial minimum.
+// Cells floored by grid_threshold have been filled artificially. Te is
+// unphysical there and must be pinned to Te_ref to prevent runaway via
+// dTe ~ eta * j^2 / NP with NP at its artificial minimum. Which cells those
+// are is read off Cell::floored(), not inferred by comparing NP against the
+// floor: the floor is assigned, so a floored cell's NP compares EQUAL to it and
+// every strict comparison misses exactly the cells meant to be caught.
 //
 // The same runaway can start one cell OUTSIDE the floored region: a cell
-// that sits just above dens_cutoff (so it is NOT pinned) but is face-
+// carrying real plasma (so it is NOT pinned) but face-
 // adjacent to a floored neighbor inherits that neighbor's artificial Te/UE
 // discontinuity through curl(B) and grad(Pe) -- both computed from that
 // neighbor's field values -- without inheriting the neighbor's protective
@@ -99,6 +102,15 @@ void smooth_te_binomial(const Grid& grid, SolverWorkspace& ws, int passes)
 // Te-pin below and the heating-skip in apply_electron_thermodynamics
 // therefore also cover any cell with a floored face-neighbor, not only
 // floored cells themselves.
+//
+// Everything said above about Te describes the THERMAL closure. Cold electrons
+// leave through the early return below, before the Te-pin and before the
+// floor/ceiling: eta there is the value the case declared, uniform in space and
+// constant in time, and Te is identically zero for the whole run. The runaway
+// the pin defends against cannot start, because nothing raises Te at all -- the
+// pin's other half, eta = base_eta in floored cells, is what the cold branch
+// already does everywhere. The kappa mode below is the exception and keeps its
+// per-cell 1/ne profile under either closure.
 //
 // Spitzer_Te_smooth_passes > 0 feeds a binomial-smoothed Te into the eta
 // ratio instead of the raw cell.Te (see smooth_te_binomial above). This
@@ -166,28 +178,49 @@ void update_Spitzer_coefficients(Grid& grid, const Config::Parameters& params, S
     const index_t ny = grid.size_y();
     const index_t nz = grid.size_z();
 
+    // Cold electrons: eta is exactly the value the case declared, uniform over
+    // the box and constant in time. The adaptive law below has nothing to act
+    // on -- Te is identically zero for the whole run (zeroed once in simulate())
+    // -- and the floor and ceiling are multiples of base_eta whose only effect
+    // here would be to move eta away from the stated number. That is not a
+    // hypothetical: with the permissive default floor and electrons that had
+    // heated far past Te_ref, whole boxes ran three orders below the value
+    // their own log printed (docs/WORK_LOG.md, 2026-08-08 entry).
+    //
+    // eta_stab stays. It is a property of the explicit scheme rather than of
+    // the electron model: a run that exceeds it grows a grid-scale checkerboard
+    // in B whatever the closure.
+    if (params.cold_electrons_enabled && !use_kappa) {
+        const double eta_cold = std::min(base_eta, eta_stab);
+#pragma omp parallel for collapse(3)
+        for (index_t x = 0; x < nx; ++x)
+            for (index_t y = 0; y < ny; ++y)
+                for (index_t z = 0; z < nz; ++z)
+                    grid(x, y, z).eta = eta_cold;
+        return;
+    }
+
     const bool use_smooth = Te_ref > 0.0 && smooth_passes > 0;
     if (use_smooth)
         smooth_te_binomial(grid, ws, smooth_passes);
 
-    // True if this cell or any face-adjacent neighbor is below dens_cutoff
-    // (see the function comment above). Cells at the grid boundary simply
-    // have fewer neighbors to check.
-    const double dens_cutoff = params.dens_cutoff;
-    auto         near_floor  = [&](index_t x, index_t y, index_t z) -> bool {
-        if (grid(x, y, z).NP < dens_cutoff)
+    // True if this cell or any face-adjacent neighbor was floored by
+    // grid_threshold (see the function comment above). Cells at the grid
+    // boundary simply have fewer neighbors to check.
+    auto near_floor = [&](index_t x, index_t y, index_t z) -> bool {
+        if (grid(x, y, z).floored())
             return true;
-        if (x > 0 && grid(x - 1, y, z).NP < dens_cutoff)
+        if (x > 0 && grid(x - 1, y, z).floored())
             return true;
-        if (x < nx - 1 && grid(x + 1, y, z).NP < dens_cutoff)
+        if (x < nx - 1 && grid(x + 1, y, z).floored())
             return true;
-        if (y > 0 && grid(x, y - 1, z).NP < dens_cutoff)
+        if (y > 0 && grid(x, y - 1, z).floored())
             return true;
-        if (y < ny - 1 && grid(x, y + 1, z).NP < dens_cutoff)
+        if (y < ny - 1 && grid(x, y + 1, z).floored())
             return true;
-        if (z > 0 && grid(x, y, z - 1).NP < dens_cutoff)
+        if (z > 0 && grid(x, y, z - 1).floored())
             return true;
-        if (z < nz - 1 && grid(x, y, z + 1).NP < dens_cutoff)
+        if (z < nz - 1 && grid(x, y, z + 1).floored())
             return true;
         return false;
     };
@@ -228,95 +261,28 @@ void update_Spitzer_coefficients(Grid& grid, const Config::Parameters& params, S
             }
 }
 
-// Joule: dTe = eta*|j|²*tau / (1.5*n*k_B)
-// Adiabatic: dTe = -(2/3)*Te*div(Ue)*tau
-// Both terms at cell centre (i+½,j+½,k+½).
-// j = (c/4π)*curl(B) lives on faces; averaging the two bracketing faces
-// brings it to the cell centre without widening the stencil.
-// div(Ue): one-cell forward difference — exact for C-grid topology.
-static void apply_electron_thermodynamics_legacy(Grid& grid, const Config::Parameters& params)
-{
-    constexpr double c_4pi           = Constants::c_4pi();
-    constexpr double k_B             = Constants::k_B();
-    const double     inv_h           = 1.0 / grid.step();
-    const double     joule_coeff     = params.tau / (1.5 * k_B);
-    const double     adiabatic_coeff = (2.0 / 3.0) * params.tau;
-    const double     dens_cutoff     = params.dens_cutoff;
-
-    const index_t to_kx = grid.size_x() - 1;
-    const index_t to_ky = grid.size_y() - 1;
-    const index_t to_kz = grid.size_z() - 1;
-
-#pragma omp parallel for collapse(3)
-    for (index_t kx = 1; kx < to_kx; ++kx)
-        for (index_t ky = 1; ky < to_ky; ++ky)
-            for (index_t kz = 1; kz < to_kz; ++kz) {
-                const CellStencil s {grid, kx, ky, kz};
-                Cell&             cell = s.c();
-
-                // Cells below dens_cutoff were filled artificially by set_threshold;
-                // skip them, and any cell face-adjacent to one, to avoid runaway
-                // Joule heating dTe ~ eta*j^2/NP at the floor/real-density interface
-                // (see the function comment above update_Spitzer_coefficients).
-                if (cell.NP < dens_cutoff || s.xm().NP < dens_cutoff || s.xp().NP < dens_cutoff
-                    || s.ym().NP < dens_cutoff || s.yp().NP < dens_cutoff || s.zm().NP < dens_cutoff
-                    || s.zp().NP < dens_cutoff)
-                    continue;
-
-                // ── 1. Joule heating: dTe = eta * |j|^2 * tau / (1.5 * n * k_B) ──────
-                //
-                // j = (c/4π) * curl(B) at cell centre (i+½, j+½, k+½).
-                // curl(B)_x lives on Face X; average the two bracketing faces to
-                // reach the cell centre.  Same logic applies to jy and jz.
-                const double half_c4pi_invh = 0.5 * c_4pi * inv_h;
-
-                const double jx = half_c4pi_invh
-                                  * (+(s.yp().B.z - cell.B.z) + (s.xp_yp().B.z - s.xp().B.z)
-                                     - (s.zp().B.y - cell.B.y) - (s.xp_zp().B.y - s.xp().B.y));
-
-                const double jy = half_c4pi_invh
-                                  * (+(s.zp().B.x - cell.B.x) + (s.yp_zp().B.x - s.yp().B.x)
-                                     - (s.xp().B.z - cell.B.z) - (s.xp_yp().B.z - s.yp().B.z));
-
-                const double jz = half_c4pi_invh
-                                  * (+(s.xp().B.y - cell.B.y) + (s.xp_zp().B.y - s.zp().B.y)
-                                     - (s.yp().B.x - cell.B.x) - (s.yp_zp().B.x - s.zp().B.x));
-
-                const double dTe_joule = cell.eta * (jx * jx + jy * jy + jz * jz) * joule_coeff / cell.NP;
-
-                // ── 2. Adiabatic cooling/heating: dTe = -(2/3) * Te * div(Ue) * tau ──
-                //
-                // UEx lives on Face X at integer x; forward difference over one cell
-                // is the exact C-grid divergence centred at (i+½, j+½, k+½).
-                const double div_Ue = inv_h
-                                      * ((s.xp().UE.x - cell.UE.x) + (s.yp().UE.y - cell.UE.y)
-                                         + (s.zp().UE.z - cell.UE.z));
-
-                const double dTe_adiabatic = -cell.Te * div_Ue * adiabatic_coeff;
-
-                // ── 3. Update ────────────────────────────────────────────────────────
-                cell.Te = std::max(cell.Te + dTe_joule + dTe_adiabatic, 1e-4);
-            }
-}
-
 void apply_electron_thermodynamics(Grid& grid, const Config::Parameters& params, SolverWorkspace& ws)
 {
-    // Cold electrons carry no internal energy, so there is nothing for the
-    // conservative update to transport and only the local source terms apply.
-    // For every finite-Te run the transported form is the physics: the electron
-    // fluid moves and takes its heat with it, and since eta depends on Te the
-    // local-only form misplaces the resistivity inside a moving front.
-    if (params.cold_electrons_enabled) {
-        apply_electron_thermodynamics_legacy(grid, params);
+    // Cold electrons carry no internal energy: Te is identically zero for the
+    // whole run and there is nothing here to update. The energy the resistive
+    // term takes out of the field is real and is accounted for -- as a running
+    // total in calc_electric_field, reported as the W_eta column of energy.txt
+    // -- but it does not become an electron temperature this closure does not
+    // have.
+    //
+    // What stood here before was the local source terms alone: Joule heating
+    // and adiabatic compression with neither transport nor conduction. Heat
+    // then stayed in the cell that made it. Against a wall, where nothing flows
+    // downstream, that accumulates over the whole run, and it did -- eleven
+    // orders of magnitude in the planetary cases.
+    if (params.cold_electrons_enabled)
         return;
-    }
 
     constexpr double k_B           = Constants::k_B();
     constexpr double gamma_minus_1 = 2.0 / 3.0;
     constexpr double min_Te        = 1.0e-4;
     constexpr double c_4pi         = Constants::c_4pi();
     const double     inv_h         = 1.0 / grid.step();
-    const double     dens_cutoff   = params.dens_cutoff;
     const index_t    nx            = grid.size_x();
     const index_t    ny            = grid.size_y();
     const index_t    nz            = grid.size_z();
@@ -355,10 +321,9 @@ void apply_electron_thermodynamics(Grid& grid, const Config::Parameters& params,
     const int    substeps = std::max(1, static_cast<int>(std::ceil(max_courant / 0.45)));
     const double dt       = params.tau / substeps;
 
-    auto near_floor = [dens_cutoff](const CellStencil& s) {
-        return s.c().NP <= dens_cutoff || s.xm().NP <= dens_cutoff || s.xp().NP <= dens_cutoff
-               || s.ym().NP <= dens_cutoff || s.yp().NP <= dens_cutoff || s.zm().NP <= dens_cutoff
-               || s.zp().NP <= dens_cutoff;
+    auto near_floor = [](const CellStencil& s) {
+        return s.c().floored() || s.xm().floored() || s.xp().floored() || s.ym().floored() || s.yp().floored()
+               || s.zm().floored() || s.zp().floored();
     };
 
     for (int substep = 0; substep < substeps; ++substep) {
@@ -425,7 +390,7 @@ void apply_electron_thermodynamics(Grid& grid, const Config::Parameters& params,
         for (index_t y = 0; y < ny; ++y)
             for (index_t z = 0; z < nz; ++z) {
                 Cell& cell = grid(x, y, z);
-                if (cell.NP > dens_cutoff)
+                if (!cell.floored())
                     cell.Te = std::max(ws.electron_energy[idx(x, y, z)] / (1.5 * k_B * cell.NP), min_Te);
             }
 }
@@ -465,7 +430,7 @@ void finalize_electron_temperature_after_density_update(Grid& grid, const Config
             for (index_t z = 0; z < nz; ++z) {
                 Cell& cell = grid(x, y, z);
                 const size_t i = (static_cast<size_t>(x) * ny + y) * nz + z;
-                if (cell.NP <= params.dens_cutoff && params.Spitzer_Te_ref > 0.0) {
+                if (cell.floored() && params.Spitzer_Te_ref > 0.0) {
                     cell.Te = params.Spitzer_Te_ref;
                     ws.electron_energy[i] = 1.5 * k_B * cell.NP * cell.Te;
                 } else {

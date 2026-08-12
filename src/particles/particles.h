@@ -70,10 +70,25 @@ class Particles
     Particle&       at(index_t p);
 
     // Deferred removal: remove_later() flags without invalidating iterators.
-    // remove_inactives() intentionally does not compact now: compaction changes
-    // particle indices and breaks the current OpenMP particle loops.
+    //
+    // remove_inactives() reclaims rather than compacts. Compaction would renumber
+    // every survivor, and three things hold raw particle indices: the OpenMP
+    // particle loops, the marker lists that save_particles() writes trajectories
+    // from, and the MPI ownership rule p % size == rank. So the freed slots go on
+    // a free list instead, and add() refills them in place. Nothing moves, all
+    // three stay valid, and the container stops growing without bound in a case
+    // that continuously replaces particles at an inflow boundary.
+    //
+    // Returns the number of slots reclaimed by this call.
     size_t remove_inactives();
+
+    // Slots not holding a live particle: those marked by remove_later() and not
+    // yet reclaimed, plus those already waiting on the free list.
     size_t inactive_count() const;
+
+    // Reclaimed slots waiting for add() to refill them.
+    size_t free_slot_count() const;
+
     void   remove_later(index_t p);
     bool   is_inactive(index_t p) const;
 
@@ -107,12 +122,27 @@ class Particles
     ParticlesContainer::iterator end() { return data_.end(); }
 
   private:
+    // Values of inactive_flags_[p]. Everything nonzero reads as inactive, so the
+    // is_inactive() tests in the particle loops and the writers need not know
+    // that a reclaimed slot is any different from a freshly marked one.
+    enum SlotState : uint8_t
+    {
+        Live           = 0,
+        MarkedInactive = 1, // left the box, not yet reclaimed
+        FreeSlot       = 2  // reclaimed, waiting on free_slots_ for add()
+    };
+
     bool    accepts_global_index(index_t p) const;
     index_t local_index(index_t p) const;
     index_t partitioned_size(index_t total_size) const;
 
+    // Writes `part` into a reclaimed slot if there is one. Returns false when the
+    // free list is empty and the caller has to append instead.
+    bool    reuse_free_slot(const Particle& part);
+
     ParticlesContainer   data_;
-    std::vector<uint8_t> inactive_flags_; // one flag per particle, 1 = marked for removal
+    std::vector<uint8_t> inactive_flags_; // one SlotState per slot
+    std::vector<index_t> free_slots_;     // slots in state FreeSlot, newest last
     index_t              total_size_     = 0;
     int                  partition_rank_ = 0;
     int                  partition_size_ = 1;

@@ -114,7 +114,13 @@ int main(int argc, char* argv[])
             print_console_status("Mode", mpi_requested
                 ? fmt::format("MPI ({} ranks)", PIC::Config::parameters().process_num)
                 : "serial");
-            PIC::Config::to_stream(std::cout);
+            // Formatted into a string first: the parameter dump is many lines
+            // long, and console_write is the only writer that knows about the
+            // progress bar (see io_utilities.h).
+            std::ostringstream params_text;
+            PIC::Config::to_stream(params_text);
+            console_write(params_text.str());
+
             std::ofstream ofs_params("opic_config.txt");
             if (ofs_params) {
                 ofs_params << std::boolalpha;
@@ -131,8 +137,8 @@ int main(int argc, char* argv[])
 
         if (PIC::Mpi::is_root()) {
             finish_simulation_progress();
-            fmt::print("\n  SUCCESS     Simulation completed in {}\n",
-                       format_duration(static_cast<double>(run_time)));
+            console_write(fmt::format("\n  SUCCESS     Simulation completed in {}\n",
+                                      format_duration(static_cast<double>(run_time))));
             PIC::Config::logger() << "\nRun time: " << run_time << " sec.\nFinished!";
         }
     } catch (const sol::error& e) {

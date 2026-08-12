@@ -31,7 +31,12 @@ void Particles::resize(index_t new_size)
     total_size_              = new_size;
     const index_t local_size = partitioned_size(new_size);
     data_.resize(local_size);
-    inactive_flags_.resize(local_size, 0);
+    inactive_flags_.resize(local_size, Live);
+
+    // The case script reserves the whole initial population this way before
+    // filling it with set(), so any slot recorded as free belongs to a previous
+    // life of the container and names nothing now.
+    free_slots_.clear();
 }
 
 const Particle& Particles::operator[](index_t p) const
@@ -88,26 +93,41 @@ void Particles::set(index_t p, int group_id, double x, double y, double z, doubl
     particle.ni       = ni;
 }
 
+bool Particles::reuse_free_slot(const Particle& part)
+{
+    if (free_slots_.empty())
+        return false;
+
+    const index_t p = free_slots_.back();
+    free_slots_.pop_back();
+
+    data_[p]           = part;
+    inactive_flags_[p] = Live;
+    return true;
+}
+
 void Particles::add(const Particle& part)
 {
+    // A hole left by a particle that flew out of the box is the cheapest place to
+    // put the one the boundary is injecting to replace it. Without this the
+    // container grows by the whole outflow of the run: a driven case replaces its
+    // entire population many times over, and none of it was ever given back.
+    if (reuse_free_slot(part))
+        return;
+
     data_.push_back(part);
-    inactive_flags_.push_back(0);
+    inactive_flags_.push_back(Live);
     ++total_size_;
 }
 
 void Particles::add(const std::string& group_name, const DblVector& vec_r, const DblVector& vec_v, double ni)
 {
-    const int id = ParticleGroups::get_id_by_name(group_name);
-    data_.push_back(Particle(id, vec_r, vec_v, ni));
-    inactive_flags_.push_back(0);
-    ++total_size_;
+    add(Particle(ParticleGroups::get_id_by_name(group_name), vec_r, vec_v, ni));
 }
 
 void Particles::add(int group_id, double x, double y, double z, double vx, double vy, double vz, double ni)
 {
-    data_.push_back(Particle(group_id, x, y, z, vx, vy, vz, ni));
-    inactive_flags_.push_back(0);
-    ++total_size_;
+    add(Particle(group_id, x, y, z, vx, vy, vz, ni));
 }
 
 void Particles::erase(index_t p)
@@ -119,6 +139,12 @@ void Particles::erase(index_t p)
 
     MarkerParticles markers;
     markers.remove_idx(p);
+
+    // Every slot after p has just moved down by one, so the recorded free indices
+    // no longer name the slots they were taken from. Dropping the list costs only
+    // the reuse of holes found before this call, and is the one response that
+    // cannot hand add() a stale index.
+    free_slots_.clear();
 }
 
 void Particles::keep_rank_partition(int rank, int size)
@@ -139,29 +165,69 @@ void Particles::keep_rank_partition(int rank, int size)
     data_.swap(kept_particles);
     inactive_flags_.swap(kept_inactive_flags);
     total_size_ = data_.size();
+
+    // The kept particles were renumbered by the compaction above, so free indices
+    // recorded against the old numbering are meaningless; the flags travelled with
+    // their slots, though, so the list is rebuilt from them rather than dropped.
+    // A FreeSlot flag with no entry here would be a slot nothing could ever use.
+    free_slots_.clear();
+    for (index_t p = 0; p < inactive_flags_.size(); ++p) {
+        if (inactive_flags_[p] == FreeSlot)
+            free_slots_.push_back(p);
+    }
 }
 
 void Particles::remove_later(index_t p)
 {
-    if (p < inactive_flags_.size())
-        inactive_flags_[p] = 1;
+    // Called from inside the OpenMP particle loops, one thread per index, so the
+    // write is safe as long as it stays a single-element one. Marking only a Live
+    // slot keeps a slot from being reclaimed twice and handed to two adds.
+    if (p < inactive_flags_.size() && inactive_flags_[p] == Live)
+        inactive_flags_[p] = MarkedInactive;
 }
 
 bool Particles::is_inactive(index_t p) const
 {
     if (p >= inactive_flags_.size())
         return false;
-    return inactive_flags_[p] != 0;
+    return inactive_flags_[p] != Live;
 }
 
 size_t Particles::remove_inactives()
 {
-    return 0;
+    std::vector<index_t> reclaimed;
+    for (index_t p = 0; p < inactive_flags_.size(); ++p) {
+        if (inactive_flags_[p] != MarkedInactive)
+            continue;
+        inactive_flags_[p] = FreeSlot;
+        reclaimed.push_back(p);
+    }
+
+    if (reclaimed.empty())
+        return 0;
+
+    // A freed slot may still be registered as a marker. Right now that is
+    // harmless -- save_particle() skips the slot because it reads inactive -- but
+    // it stops being harmless the moment add() refills it, and an unrelated
+    // particle would then continue the marker's trajectory file as if it were the
+    // same one. The indices come out of the loop above in ascending order, which
+    // is what forget_idxs() requires.
+    MarkerParticles markers;
+    markers.forget_idxs(reclaimed);
+
+    free_slots_.insert(free_slots_.end(), reclaimed.begin(), reclaimed.end());
+    return reclaimed.size();
 }
 
 size_t Particles::inactive_count() const
 {
-    return static_cast<size_t>(std::count(inactive_flags_.begin(), inactive_flags_.end(), uint8_t {1}));
+    return static_cast<size_t>(
+        std::count_if(inactive_flags_.begin(), inactive_flags_.end(), [](uint8_t f) { return f != Live; }));
+}
+
+size_t Particles::free_slot_count() const
+{
+    return free_slots_.size();
 }
 
 void Particle::to_string(std::string& s) const

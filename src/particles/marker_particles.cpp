@@ -32,6 +32,27 @@ void MarkerParticles::remove_idx(index_t idx)
     }
 }
 
+void MarkerParticles::forget_idxs(const vector<index_t>& sorted_idxs)
+{
+    if (sorted_idxs.empty())
+        return;
+
+    // One pass over the marker lists regardless of how many indices are being
+    // dropped, since the lists are short and the index set is not: a per-index
+    // remove_idx() would be quadratic in the number of particles leaving the box.
+    MapNameToMarkers::iterator it = begin();
+    for (; it != end(); ++it) {
+        deque<index_t>& seq_idx = (*it).second;
+
+        seq_idx.erase(remove_if(seq_idx.begin(),
+                                seq_idx.end(),
+                                [&sorted_idxs](index_t idx) {
+                                    return binary_search(sorted_idxs.begin(), sorted_idxs.end(), idx);
+                                }),
+                      seq_idx.end());
+    }
+}
+
 void MarkerParticles::remove_group(const string& name)
 {
     markers_.erase(name);

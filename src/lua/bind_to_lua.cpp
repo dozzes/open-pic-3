@@ -8,6 +8,7 @@
 #include "particles/particle_groups.h"
 #include "particles/marker_particles.h"
 #include "io/save_grid.h"
+#include "io/io_utilities.h"
 
 #include <fmt/core.h>
 #define SOL_ALL_SAFETIES_ON 1
@@ -67,6 +68,26 @@ bool bind_to_lua(sol::state& lua, const char* lua_cfg_file_name, Grid& grid, Par
 
     // Lua 5.4 removed math.pow; task scripts and sim/lib predate that.
     lua.script("math.pow = math.pow or function(x, y) return x ^ y end");
+
+    // Everything a script prints joins the engine's own console output instead
+    // of going straight to stdout, so that it cannot be written over the
+    // progress bar (see console_write). Done by replacing the two standard
+    // sinks rather than by publishing a special printer, because then no
+    // sim/lib module and no case script has to remember to use it. Argument
+    // conversion stays on the Lua side so that tostring metamethods still work.
+    lua.set_function("opic_console_write", [](const std::string& text) { console_write(text); });
+    lua.script(R"(
+        local sink = opic_console_write
+        io.write = function(...)
+            for i = 1, select('#', ...) do sink(tostring((select(i, ...)))) end
+            return io.stdout
+        end
+        print = function(...)
+            local parts = {}
+            for i = 1, select('#', ...) do parts[i] = tostring((select(i, ...))) end
+            sink(table.concat(parts, '\t') .. '\n')
+        end
+    )");
 
     // --- BIND GLOBAL FUNCTIONS ---
     lua.set_function("pic_gather", sol::overload([](const Grid& g, const DblVector& v, Grid::NodeType& n) {
@@ -303,6 +324,12 @@ bool bind_to_lua(sol::state& lua, const char* lua_cfg_file_name, Grid& grid, Par
                                          &Config::Parameters::save_grid_y_plains,
                                          "save_grid_z_plains",
                                          &Config::Parameters::save_grid_z_plains,
+                                         "save_grid_x_plain_index",
+                                         &Config::Parameters::save_grid_x_plain_index,
+                                         "save_grid_y_plain_index",
+                                         &Config::Parameters::save_grid_y_plain_index,
+                                         "save_grid_z_plain_index",
+                                         &Config::Parameters::save_grid_z_plain_index,
                                          "os_name",
                                          sol::readonly(&Config::Parameters::os_name),
                                          "process_idx",
@@ -335,6 +362,11 @@ bool bind_to_lua(sol::state& lua, const char* lua_cfg_file_name, Grid& grid, Par
                                          &Config::Parameters::CFL_severity,
                                          "resistivity",
                                          &Config::Parameters::resistivity,
+                                         // Read-only: the solver owns this counter, and a case or
+                                         // a diagnostic that wrote to it would be silently editing
+                                         // the run's energy ledger.
+                                         "resistive_dissipation",
+                                         sol::readonly(&Config::Parameters::resistive_dissipation),
                                          "Spitzer_Te_ref",
                                          &Config::Parameters::Spitzer_Te_ref,
                                          "Spitzer_Te_smooth_passes",
@@ -355,6 +387,8 @@ bool bind_to_lua(sol::state& lua, const char* lua_cfg_file_name, Grid& grid, Par
                                          &Config::Parameters::magnetic_field_alg,
                                          "isotropic_curl_enabled",
                                          &Config::Parameters::isotropic_curl_enabled,
+                                         "isotropic_curl_weight",
+                                         &Config::Parameters::isotropic_curl_weight,
                                          "cold_electrons_enabled",
                                          &Config::Parameters::cold_electrons_enabled);
 
@@ -385,6 +419,8 @@ bool bind_to_lua(sol::state& lua, const char* lua_cfg_file_name, Grid& grid, Par
             [&parameters](double val) { parameters.set_Spitzer_Te_ref(val); });
         pic_config.set_function("set_isotropic_curl_enabled",
             [&parameters](bool val) { parameters.set_isotropic_curl_enabled(val); });
+        pic_config.set_function("set_isotropic_curl_weight",
+            [&parameters](double val) { parameters.set_isotropic_curl_weight(val); });
         pic_config.set_function("set_cold_electrons_enabled",
             [&parameters](bool val) { parameters.set_cold_electrons_enabled(val); });
         pic_config.set_function("set_kappa_friction",

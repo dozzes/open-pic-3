@@ -18,14 +18,57 @@
 
 namespace {
 std::mutex lua_access_mutex;
+
+// The absorbing layer: this many cells at each face are dead, and a particle
+// whose home cell is one of them is removed.
+//
+// A grid of N nodes spans N-1 cells, numbered 0 .. N-2. That -1 is the whole
+// point of writing the rule down once. The three copies this replaces each
+// tested `index >= N - guard`, which at guard = 1 is `index > last cell` -- not
+// a guard at all but a plain range check, so the layer existed at the low face
+// and was missing at the high one. The live region was then [h, L), half a cell
+// off the centre of the box: an asymmetric discretization of problems whose
+// symmetry about the axis is exactly what this code measures.
+constexpr index_t guard_cells = 1;
+
+// First dead cell at the high face of each axis.
+inline index_t hi_limit(index_t nodes)
+{
+    return nodes - 1 - guard_cells;
 }
+
+inline bool is_outside_live_cells(const Grid& grid, index_t i, index_t j, index_t k)
+{
+    return i < guard_cells || i >= hi_limit(grid.size_x())
+        || j < guard_cells || j >= hi_limit(grid.size_y())
+        || k < guard_cells || k >= hi_limit(grid.size_z());
+}
+} // namespace
 
 /*********************************************************
  * Check if particle is active.                           *
  * equation of motion is solved for active particles only *
  * return true if particles is active, otherwise - false  *
  *********************************************************/
-bool is_particle_can_scatter(Particles& particles, index_t p, const Grid& grid, const DblVector& dr)
+// Classified on the raw (double) position, not on the cell indices: those are
+// unsigned, so a particle that crossed a LOW face has a negative coordinate that
+// wraps to a huge index and would be reported as having crossed the HIGH one.
+void tally_faces(RemovalTally* tally, const DblVector& pos, const Grid& grid)
+{
+    if (tally == nullptr)
+        return;
+
+    const double h = PIC::Config::h();
+
+    if (pos.x < guard_cells * h) ++(*tally)[RemovedXLo];
+    if (pos.x >= hi_limit(grid.size_x()) * h) ++(*tally)[RemovedXHi];
+    if (pos.y < guard_cells * h) ++(*tally)[RemovedYLo];
+    if (pos.y >= hi_limit(grid.size_y()) * h) ++(*tally)[RemovedYHi];
+    if (pos.z < guard_cells * h) ++(*tally)[RemovedZLo];
+    if (pos.z >= hi_limit(grid.size_z()) * h) ++(*tally)[RemovedZHi];
+}
+
+bool is_particle_can_scatter(Particles& particles, index_t p, const Grid& grid, const DblVector& dr, RemovalTally* tally)
 {
     if (particles.is_inactive(p))
         return false;
@@ -36,24 +79,25 @@ bool is_particle_can_scatter(Particles& particles, index_t p, const Grid& grid, 
     const index_t        pj              = to_idx((particle.r.y + dr.y), h);
     const index_t        pk              = to_idx((particle.r.z + dr.z), h);
 
-    const int kd = 1;
-    if (pi < kd || pi >= (grid.size_x() - kd) || pj < kd || pj >= (grid.size_y() - kd) || pk < kd
-        || pk >= (grid.size_z() - kd)) {
+    if (is_outside_live_cells(grid, pi, pj, pk)) {
         particles.remove_later(p);
+        tally_faces(tally, particle.r + dr, grid);
         return false;
     }
 
     if (grid(pi, pj, pk).state() == PIC::cs_absorptive) {
         particles.remove_later(p);
+        if (tally != nullptr)
+            ++(*tally)[RemovedAbsorbed];
         return false;
     }
 
     return true;
 }
 
-bool is_particle_can_move(Particles& particles, index_t p, const Grid& grid)
+bool is_particle_can_move(Particles& particles, index_t p, const Grid& grid, RemovalTally* tally)
 {
-    if (!is_particle_can_scatter(particles, p, grid, DblVector()))
+    if (!is_particle_can_scatter(particles, p, grid, DblVector(), tally))
         return false;
 
     const double  h        = PIC::Config::h();
@@ -83,7 +127,7 @@ bool is_particle_can_move(Particles& particles, index_t p, const Grid& grid)
     return false;
 }
 
-bool is_particle_can_move_standard(Particles& particles, index_t p, const Grid& grid)
+bool is_particle_can_move_standard(Particles& particles, index_t p, const Grid& grid, RemovalTally* tally)
 {
     if (particles.is_inactive(p))
         return false;
@@ -96,16 +140,17 @@ bool is_particle_can_move_standard(Particles& particles, index_t p, const Grid& 
 
     // This is the dr=0 specialization of is_particle_can_scatter(). Check
     // bounds before the grid lookup: negative coordinates wrap in index_t.
-    constexpr index_t guard = 1;
-    if (pi < guard || pi >= grid.size_x() - guard || pj < guard || pj >= grid.size_y() - guard || pk < guard
-        || pk >= grid.size_z() - guard) {
+    if (is_outside_live_cells(grid, pi, pj, pk)) {
         particles.remove_later(p);
+        tally_faces(tally, particle.r, grid);
         return false;
     }
 
     const PIC::CellState home_cell_state = grid(pi, pj, pk).state();
     if (home_cell_state == PIC::cs_absorptive) {
         particles.remove_later(p);
+        if (tally != nullptr)
+            ++(*tally)[RemovedAbsorbed];
         return false;
     }
     if (home_cell_state == PIC::cs_active)

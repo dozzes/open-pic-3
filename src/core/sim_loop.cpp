@@ -265,19 +265,71 @@ static void write_group_kinetic_energy(const std::vector<double>& ni_v2_by_group
     fclose(f);
 }
 
+namespace {
+
+const char* const removal_reason_names[RemovalReasonCount]
+    = {"x_lo", "x_hi", "y_lo", "y_hi", "z_lo", "z_hi", "absorbed", "cfl"};
+
+// Removals are summed between save steps and reported once per window rather
+// than once per step. A driven case loses particles on every single step, so a
+// per-step line is one line per step for the whole run, and each line is a
+// sample of one step -- the least useful form of the same information. A window
+// sum is shorter to read and answers the question actually being asked, which
+// is how much left and through where.
+//
+// The window is also the honest unit here. A particle that crosses a face
+// during the step's second half is only found at the top of the next step, so
+// its removal is attributed one step late; that shifts nothing inside a window
+// and only blurs the two steps at its edges.
+RemovalTally window_removals{};
+index_t      window_first_step = 0;
+
+void report_removals(const RemovalTally& step_removals, const std::string& group_name, bool force = false)
+{
+    if (window_first_step == 0)
+        window_first_step = Config::current_time_step();
+
+    size_t window_total = 0;
+    for (int r = 0; r < RemovalReasonCount; ++r) {
+        window_removals[static_cast<size_t>(r)] += step_removals[static_cast<size_t>(r)];
+        window_total += window_removals[static_cast<size_t>(r)];
+    }
+
+    if (!force && !Config::is_on_save_step())
+        return;
+
+    if (window_total != 0) {
+        Config::logger() << "steps " << window_first_step << "-" << Config::current_time_step()
+                         << ": particles removed [" << group_name << "]:";
+        // Only the reasons that fired are named, so a healthy run's line stays
+        // short and an unexpected reason stands out by appearing at all.
+        for (int r = 0; r < RemovalReasonCount; ++r)
+            if (window_removals[static_cast<size_t>(r)] != 0)
+                Config::logger() << ' ' << removal_reason_names[r] << '=' << window_removals[static_cast<size_t>(r)];
+        Config::logger() << '\n';
+    }
+
+    window_removals   = RemovalTally{};
+    window_first_step = 0;
+}
+
+// The last steps of a run need not land on a save step, so the tail of the
+// window would otherwise go unreported -- and it is the tail one reads first
+// when a run ends badly.
+void flush_removal_report()
+{
+    report_removals(RemovalTally{}, ParticleGroups::all_particles_name, true);
+}
+
+} // namespace
+
 void move_particles_half_time(std::vector<DensityGrid>& density_grids,
                               const Grid&          grid,
                               Particles&           particles,
                               const std::string&   group_name)
 {
     print_tm("move_particles_half_time: ", group_name);
-    const size_t inactive_before_cleanup = particles.inactive_count();
-    const size_t compacted               = particles.remove_inactives();
-    if (inactive_before_cleanup != 0 || compacted != 0) {
-        std::cout << "  particles inactive before cleanup [" << group_name << "]: pending=" << inactive_before_cleanup
-                  << " remove_inactives=" << compacted << " slots=" << particles.size() << std::endl;
-    }
-    const size_t inactive_before_move = inactive_before_cleanup;
+    particles.remove_inactives();
 
     const size_t           particles_num = particles.size();
     const int              group_id      = ParticleGroups::get_id_by_name(group_name);
@@ -309,11 +361,9 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
     if (do_energy)
         ke_by_thread.assign(static_cast<size_t>(omp_get_max_threads()), std::vector<double>(energy_groups, 0.0));
 
-    // Which domain face a removed particle last crossed (x_lo,x_hi,y_lo,y_hi,z_lo,z_hi).
-    // One aggregated line per step in opic_trace.log, not one line per particle,
-    // so the log stays bounded regardless of how many particles leave at once.
-    std::vector<std::array<size_t, 6>> boundary_hits_by_thread(static_cast<size_t>(omp_get_max_threads()),
-                                                                std::array<size_t, 6>{});
+    // Why particles left, per thread. Filled by every removal path there is, so
+    // the sums are the whole truth; see RemovalReason for what each one means.
+    std::vector<RemovalTally> removals_by_thread(static_cast<size_t>(omp_get_max_threads()), RemovalTally{});
 
     // try-catch is per-thread, not per-iteration: the compiler sees a clean loop body
     // and can optimise it freely (no per-iteration unwind frame).
@@ -325,7 +375,8 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
 #pragma omp parallel reduction(+ : err_count)
 #endif
     {
-        const int tid = omp_get_thread_num();
+        const int     tid      = omp_get_thread_num();
+        RemovalTally& removals = removals_by_thread[static_cast<size_t>(tid)];
         try {
 #ifdef OPENPIC_PARTICLE_AUTO_SCHEDULE
 #pragma omp for schedule(runtime) nowait
@@ -337,8 +388,12 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
             for (index_t i = 0; i < work_size; ++i) {
                 const index_t p        = move_all ? i : group_indices[i];
                 Particle&     particle = particles[p];
-                const bool can_move = standard_scatter ? is_particle_can_move_standard(particles, p, grid)
-                                                       : is_particle_can_move(particles, p, grid);
+                // This check removes too -- it catches whoever crossed a face
+                // during the second half-step, which is not checked at all --
+                // so it has to report as well, or those departures vanish from
+                // the log while still happening in the run.
+                const bool can_move = standard_scatter ? is_particle_can_move_standard(particles, p, grid, &removals)
+                                                       : is_particle_can_move(particles, p, grid, &removals);
                 if (can_move) {
                     push_particle(grid, particle);
                     if (do_energy && particle.group_id >= 0
@@ -349,9 +404,10 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
                     const DblVector dr = Config::tau_2() * particle.v;
 
                     if (!check_particle_move(particle, grid, dr)) {
-                        if (cfl_severity == PIC::CFLSeverity::Absorb)
+                        if (cfl_severity == PIC::CFLSeverity::Absorb) {
                             particles.remove_later(p);
-                        else
+                            ++removals[RemovedCFL];
+                        } else
                             ++err_count;
                     } else {
                         // Particle is known active (passed is_particle_can_move).
@@ -372,19 +428,14 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
                             particle.r += dr;
                         } else {
                             particles.remove_later(p);
-                            // Classify on the raw (double) position, not on ni2/nj2/nk2: those are
-                            // size_t, so a particle that crossed the LOW face (negative coordinate)
-                            // wraps around to a huge value and would otherwise be miscounted as HIGH.
-                            std::array<size_t, 6>& hits = boundary_hits_by_thread[static_cast<size_t>(tid)];
-                            const double px = particle.r.x + dr.x;
-                            const double py = particle.r.y + dr.y;
-                            const double pz = particle.r.z + dr.z;
-                            if (px < kd2 * h2) ++hits[0];
-                            if (px >= (grid.size_x() - kd2) * h2) ++hits[1];
-                            if (py < kd2 * h2) ++hits[2];
-                            if (py >= (grid.size_y() - kd2) * h2) ++hits[3];
-                            if (pz < kd2 * h2) ++hits[4];
-                            if (pz >= (grid.size_z() - kd2) * h2) ++hits[5];
+                            const DblVector new_pos = particle.r + dr;
+                            tally_faces(&removals, new_pos, grid);
+                            // in_new_cell also fails on an absorptive cell, which is
+                            // not a face crossing and would otherwise be a removal
+                            // with no reason recorded against it.
+                            if (ni2 >= kd2 && ni2 < grid.size_x() - kd2 && nj2 >= kd2 && nj2 < grid.size_y() - kd2
+                                && nk2 >= kd2 && nk2 < grid.size_z() - kd2)
+                                ++removals[RemovedAbsorbed];
                         }
                     }
                 }
@@ -399,21 +450,26 @@ void move_particles_half_time(std::vector<DensityGrid>& density_grids,
 #pragma omp barrier
     }
 
-    const size_t inactive_after_move = particles.inactive_count();
-    if (inactive_after_move != inactive_before_move) {
-        std::cout << "  particles marked inactive [" << group_name << "]: +" << (inactive_after_move - inactive_before_move)
-                  << " pending=" << inactive_after_move << " slots=" << particles.size() << std::endl;
+    // The state of the population, on save steps only. It used to be two lines
+    // every step, and what they carried -- whether the population is holding
+    // steady and whether the freed slots are being taken back -- moves on the
+    // timescale of the run, not of a step, so per-step printing buried the
+    // messages that do need reading. Deliberately state and not flow: how many
+    // left and through where is the removals line below, and putting a one-step
+    // sample of the same quantity here would invite reading the two as
+    // comparable when they cover different intervals.
+    const size_t inactive_now = particles.inactive_count();
+    if (Config::is_on_save_step() && inactive_now != 0) {
+        console_write(fmt::format("  particles [{}]: live={} free={} slots={}\n", group_name,
+                                  particles.size() - inactive_now, particles.free_slot_count(),
+                                  particles.size()));
     }
 
-    std::array<size_t, 6> boundary_hits{};
-    for (const auto& thread_hits : boundary_hits_by_thread)
-        for (int f = 0; f < 6; ++f) boundary_hits[static_cast<size_t>(f)] += thread_hits[static_cast<size_t>(f)];
-    if (boundary_hits[0] + boundary_hits[1] + boundary_hits[2] + boundary_hits[3] + boundary_hits[4] + boundary_hits[5] != 0) {
-        Config::logger() << "time step = " << Config::current_time_step() << ": particles removed [" << group_name
-                         << "]: x_lo=" << boundary_hits[0] << " x_hi=" << boundary_hits[1] << " y_lo=" << boundary_hits[2]
-                         << " y_hi=" << boundary_hits[3] << " z_lo=" << boundary_hits[4] << " z_hi=" << boundary_hits[5]
-                         << '\n';
-    }
+    RemovalTally step_removals{};
+    for (const auto& thread_removals : removals_by_thread)
+        for (int r = 0; r < RemovalReasonCount; ++r)
+            step_removals[static_cast<size_t>(r)] += thread_removals[static_cast<size_t>(r)];
+    report_removals(step_removals, group_name);
 
     if (do_energy) {
         std::vector<double> ni_v2(energy_groups, 0.0);
@@ -512,8 +568,8 @@ template <class DensityGridType> void normalize_NP(const Grid& grid, DensityGrid
 void local_Alfven_CFL(Grid& grid, index_t i, index_t j, index_t k)
 {
     // No print_tm() here: this runs per-cell inside set_threshold's parallel
-    // sweep, and print_tm writes to shared std::cout -- unconditional per-cell
-    // calls would both race across threads and spam the console every step.
+    // sweep, so an unconditional call would print one line per cell per step
+    // and serialize every thread on the console lock while doing it.
 
     Cell& cell = grid(i, j, k);
 
@@ -545,7 +601,11 @@ void local_Alfven_CFL(Grid& grid, index_t i, index_t j, index_t k)
         }
 
         cell.NP = min_dens * cell_volume;
-    }
+        cell.set_floored(true);
+    } else
+        // Cleared as well as set: a cell that has just been refilled by the
+        // flow must stop being treated as empty on the very step it recovers.
+        cell.set_floored(false);
 }
 
 void backgr_fracture(Grid& grid, index_t i, index_t j, index_t k)
@@ -566,7 +626,10 @@ void backgr_fracture(Grid& grid, index_t i, index_t j, index_t k)
         }
 
         cell.NP = dens_cutoff;
-    }
+        cell.set_floored(true);
+    } else
+        // See local_Alfven_CFL: the flag has to be cleared on recovery too.
+        cell.set_floored(false);
 }
 
 void grid_threshold(Grid& grid, index_t i, index_t j, index_t k)
@@ -589,6 +652,15 @@ void set_threshold(Grid& grid)
     // At this stage grid stores physical density. Each cell only reads its own
     // neighbors (gather_edge) and writes its own NP, so this is race-free across
     // (i,j,k) the same way normalize_NP/set_grid_UP are.
+    //
+    // The outermost cell layer is deliberately left out: its NP comes from the
+    // boundary conditions applied just above, not from scattered particles, and
+    // flooring it would fight with what Lua has set. One consequence is that
+    // those cells never get their floored flag written either, so it keeps the
+    // false it was constructed with -- and the field stencils do reach into that
+    // layer across the first interior face. It is only ever wrong for a boundary
+    // cell that is genuinely empty, which the inflow and copy conditions do not
+    // produce; the previous density comparison was no better placed to catch it.
 #pragma omp parallel for collapse(3) schedule(static)
     for (index_t i = 1; i < nx; ++i)
         for (index_t j = 1; j < ny; ++j)
@@ -705,45 +777,33 @@ static void save_group_grids(Grid&                     grid,
 }
 
 /*
-Simulation cycle
+The simulation cycle, as physics rather than as calls. The calls themselves are
+in simulate() below, each under a `--- STEP n ---` marker matching a number
+here; that is the only place they are written down, because a second copy of
+them here is a second thing to keep true and it did not stay true.
 
-// 1. Magnetic field predictor (B: n -> n+1/2)
-calc_magnetic_field_half_time(grid);
-set_boundary_conditions("on_set_boundary_MF");
+A step advances B across the ion push in two halves and gets E from Ohm's law in
+between, so that both the field the particles feel and the moments the field is
+built from are centred at n+1/2.
 
-// 2. Initial resistivity update (eta: n)
-update_Spitzer_coefficients(grid);
-
-// 3. Electron Temperature update (Te: n -> n+1)
-PIC::HeatSolver::solve(grid);
-set_boundary_conditions("on_set_boundary_Te");
-
-// 4. Final resistivity update (eta: n+1)
-update_Spitzer_coefficients(grid);
-
-// 5. Electron velocity (Ue: n+1/2)
-calc_electrons_velocity(grid);
-set_boundary_conditions("on_set_boundary_UE");
-
-// 6. Electric field (Ohm's Law: E n+1/2)
-// Now uses updated Te and eta!
-calc_electric_field(grid);
-set_boundary_conditions("on_set_boundary_EF");
-
-// 7. Particle push (V: n-1/2 -> n+1/2, R: n -> n+1/2)
-for (auto& dg : sDensity_grids) dg.reset_current();
-move_particles_half_time(sDensity_grids, grid, particles, ParticleGroups::all_particles_name);
-
-// 8. Accumulate data to the main grid: set grid NP and UP arrays.
-collect_to_main_grid(grid, sDensity_grids);
-
-// 9: Diagnostic output for specific groups
-
-// 10: Magnetic field corrector (B: n+1/2 -> n+1)
-   calc_magnetic_field_half_time(grid);
-
-// 11: Final position update (R: n+1/2 -> n+1): move particles to the final position for the current time step
-move_particles_full_time(grid, particles, ParticleGroups::all_particles_name);
+  1  B: n -> n+1/2, Faraday's law with the E of the previous step.
+  2  Ue from the ion moments at n and curl B -- the electron fluid has no
+     equation of motion, it is whatever makes the current match curl B.
+  3  eta at n, then the electron energy sources: Joule heating, compression,
+     and the transport that carries them (nothing at all for cold electrons).
+  4  Te diffusion, then the electron energy is resynchronised to the new Te.
+  5  eta again, now at n+1, because Ohm's law below needs it at n+1/2 and this
+     is the closest the split gets.
+  6  E from Ohm's law: convection, electron pressure, resistivity. The energy
+     the resistive term removes from B is totalled here and nowhere else.
+  7  Particles: V n-1/2 -> n+1/2 and R n -> n+1/2, scattering into per-thread
+     moment buffers as they go.
+  8  The buffers are summed into the grid (and across ranks), optionally
+     filtered, floored where they came out empty, and Te is renormalised to the
+     new density at fixed cell energy.
+  9  Diagnostics, on save steps only.
+ 10  B: n+1/2 -> n+1, the corrector half, followed by hyper-resistivity.
+ 11  Particle positions R: n+1/2 -> n+1.
 */
 namespace {
 
@@ -808,20 +868,50 @@ void simulate(Grid& grid, Particles& particles)
     benchmark_timings = {};
 #endif
     if (Mpi::is_root())
-        std::cout << (Mpi::enabled() ? "\nOpenPIC: MPI replicated-grid simulation started ...\n"
+        console_write(Mpi::enabled() ? "\nOpenPIC: MPI replicated-grid simulation started ...\n"
                                      : "\nOpenPIC: Simulation started ...\n");
 
     if (Mpi::enabled() && Mpi::is_root() && Config::magnetic_field_alg() == MagneticFieldAlg::PSTD) {
-        std::cout << "WARNING: PSTD in MPI mode duplicates the full FFT work on every rank.\n";
+        console_write("WARNING: PSTD in MPI mode duplicates the full FFT work on every rank.\n");
     }
 
     // Single explicit parameter set for the whole run: solver functions read
-    // it as `const&` instead of reaching for the Config singleton.
-    const Config::Parameters& params = Config::parameters();
+    // it as `const&` instead of reaching for the Config singleton. Non-const
+    // here only because calc_electric_field writes the resistive-dissipation
+    // total back into it; every other solver still takes it as `const&`.
+    Config::Parameters& params = Config::parameters();
+
+    // The dissipation total is per-run, but it lives in a singleton that
+    // outlives the run, so it starts here rather than at its declaration.
+    // Without this a second simulate() in the same process would open its
+    // energy ledger with the first run's balance already in it.
+    params.resistive_dissipation = 0.0;
 
     // Scratch buffers shared by the solvers; owned here so nothing in the
     // solver layer keeps hidden static state between runs.
     SolverWorkspace workspace;
+
+    // Cold electrons have no internal energy, so Te is zero -- not small, zero
+    // -- and stays zero for the whole run. Nothing after this point writes it:
+    // apply_electron_thermodynamics returns immediately, the heat solver has
+    // nothing to diffuse once every cell reads zero, the eta(Te) law is not
+    // reached, and the boundary condition copies interior values outward.
+    //
+    // The zeroing is done here rather than in the library because the field
+    // initialisation fills Te from the closure's reference temperature for both
+    // closures alike. That number is the anchor of the Spitzer scaling, and it
+    // must keep its value in the log and in eta's definition; what it must not
+    // do is act as a real temperature in a model that says there is none.
+    if (params.cold_electrons_enabled) {
+        const index_t te_nx = grid.size_x(), te_ny = grid.size_y(), te_nz = grid.size_z();
+#pragma omp parallel for collapse(3)
+        for (index_t x = 0; x < te_nx; ++x)
+            for (index_t y = 0; y < te_ny; ++y)
+                for (index_t z = 0; z < te_nz; ++z)
+                    grid(x, y, z).Te = 0.0;
+        if (Mpi::is_root())
+            console_write("Cold electrons: Te set to zero on the whole grid and held there.\n");
+    }
 
     const int     max_threads = omp_get_max_threads();
     const index_t steps_num   = params.time_steps;
@@ -1000,20 +1090,23 @@ void simulate(Grid& grid, Particles& particles)
             print_simulation_progress(step, steps_num);
     }
 
+    flush_removal_report();
+
     if (Mpi::is_root())
         finish_simulation_progress();
 
 #ifdef OPENPIC_BENCHMARK_TIMINGS
     if (Mpi::is_root()) {
-        fmt::print("OPENPIC_BENCHMARK_V1 scatter={} threads={} steps={} particles={} cells={} "
-                   "iterations={} scattered={} reset_density={:.9f} move_half={:.9f} collect={:.9f} "
-                   "finalize={:.9f} move_full={:.9f} diagnostics={:.9f}\n",
-                   benchmark_scatter_name(params.scatter_alg), max_threads, steps_num, particles.size(),
-                   grid.size_x() * grid.size_y() * grid.size_z(), benchmark_timings.particle_iterations,
-                   benchmark_timings.particles_scattered, benchmark_timings.reset_density_seconds,
-                   benchmark_timings.move_half_seconds, benchmark_timings.collect_seconds,
-                   benchmark_timings.finalize_seconds, benchmark_timings.move_full_seconds,
-                   benchmark_timings.diagnostics_seconds);
+        console_write(fmt::format(
+            "OPENPIC_BENCHMARK_V1 scatter={} threads={} steps={} particles={} cells={} "
+            "iterations={} scattered={} reset_density={:.9f} move_half={:.9f} collect={:.9f} "
+            "finalize={:.9f} move_full={:.9f} diagnostics={:.9f}\n",
+            benchmark_scatter_name(params.scatter_alg), max_threads, steps_num, particles.size(),
+            grid.size_x() * grid.size_y() * grid.size_z(), benchmark_timings.particle_iterations,
+            benchmark_timings.particles_scattered, benchmark_timings.reset_density_seconds,
+            benchmark_timings.move_half_seconds, benchmark_timings.collect_seconds,
+            benchmark_timings.finalize_seconds, benchmark_timings.move_full_seconds,
+            benchmark_timings.diagnostics_seconds));
     }
 #endif
 }

@@ -18,11 +18,13 @@ namespace PIC {
 // ctau_2h = c * tau/2 / h absorbs all scalar prefactors.
 //
 // With isotropic_curl_enabled each first difference is smoothed across the
-// two transverse axes with weights (1-4g, g, g, g, g), g = 1/24 -- the value
-// that cancels the leading anisotropic O(h^2*k^4) term of the discrete
-// curl-curl operator when the same smoothing is applied to BOTH the Faraday
-// curl(E) and the Ampere curl(B). div(curl)=0 is preserved exactly: the
-// smoothing factors are scalar operators that commute with the differences.
+// two transverse axes with weights (1-4g, g, g, g, g), where g is
+// isotropic_curl_weight. Only g = 1/24, the default, cancels the leading
+// anisotropic O(h^2*k^4) term of the discrete curl-curl operator, and only
+// when the same smoothing is applied to BOTH the Faraday curl(E) and the
+// Ampere curl(B) -- a case that changes g to scan the residual anisotropy
+// changes it for both. div(curl)=0 is preserved at any g: the smoothing
+// factors are scalar operators that commute with the differences.
 void calc_magnetic_field_half_time(Grid& grid, const Config::Parameters& params)
 {
     print_tm("calc_magnetic_field_half_time");
@@ -34,7 +36,7 @@ void calc_magnetic_field_half_time(Grid& grid, const Config::Parameters& params)
     const index_t to_kz   = grid.size_z() - kd;
 
     if (params.isotropic_curl_enabled) {
-        const double g  = 1.0 / 24.0;
+        const double g  = params.isotropic_curl_weight;
         const double w0 = 1.0 - 4.0 * g;
 
         // Backward first differences of E components; calling them at shifted
@@ -251,16 +253,24 @@ void calc_magnetic_field_pstd_half_time(Grid& grid, const Config::Parameters& pa
 // Cells filled artificially by set_threshold carry no real plasma;
 // the diamagnetic drift is zero there (hybrid approximation breaks down).
 //
+// "Carries no real plasma" is asked of the two cells sharing the face, not of
+// their average. The average is what the formula divides by, and it clears any
+// density threshold as soon as ONE of the two cells is real -- so a threshold
+// test on ne_f leaves a one-cell-wide rim around every emptied region where the
+// drift is computed from a density that is half placeholder. That rim is where
+// an emptied region meets the flow, which is the one place the answer matters.
+//
 // With isotropic_curl_enabled this curl(B) uses the same transversely-smoothed
-// differences (g = 1/24) as the Faraday curl(E) -- both curls must carry the
-// smoothing for the anisotropy cancellation to hold (see
-// calc_magnetic_field_half_time).
+// differences, at the same isotropic_curl_weight, as the Faraday curl(E) --
+// both curls must carry the smoothing for the anisotropy cancellation to hold
+// (see calc_magnetic_field_half_time).
 void calc_electrons_velocity(Grid& grid, const Config::Parameters& params)
 {
     print_tm("calc_electrons_velocity");
 
-    const double c_4pi_e_h   = params.c_4pi_e_h();
-    const double dens_cutoff = params.dens_cutoff;
+    const double c_4pi_e_h = params.c_4pi_e_h();
+
+    const auto face_has_plasma = [](const Cell& a, const Cell& b) { return !a.floored() && !b.floored(); };
 
     const index_t kd    = 1;
     const index_t to_kx = (grid.size_x() - kd);
@@ -268,7 +278,7 @@ void calc_electrons_velocity(Grid& grid, const Config::Parameters& params)
     const index_t to_kz = (grid.size_z() - kd);
 
     if (params.isotropic_curl_enabled) {
-        const double g  = 1.0 / 24.0;
+        const double g  = params.isotropic_curl_weight;
         const double w0 = 1.0 - 4.0 * g;
 
         // Forward first differences of B components (edge -> face staggering).
@@ -296,7 +306,7 @@ void calc_electrons_velocity(Grid& grid, const Config::Parameters& params)
                                             + g * (dz_By(kx - 1, ky, kz) + dz_By(kx + 1, ky, kz)
                                                    + dz_By(kx, ky - 1, kz) + dz_By(kx, ky + 1, kz));
                         const double curl_Bx = DyBz - DzBy;
-                        cell.UE.x = (ne_f > dens_cutoff) ? cell.UP.x - (c_4pi_e_h / ne_f) * curl_Bx : 0.0;
+                        cell.UE.x = face_has_plasma(cell, s.xm()) ? cell.UP.x - (c_4pi_e_h / ne_f) * curl_Bx : 0.0;
                     }
 
                     // --- FACE Y: UEy at (i+1/2, j, k+1/2) ---
@@ -309,7 +319,7 @@ void calc_electrons_velocity(Grid& grid, const Config::Parameters& params)
                                             + g * (dx_Bz(kx, ky - 1, kz) + dx_Bz(kx, ky + 1, kz)
                                                    + dx_Bz(kx, ky, kz - 1) + dx_Bz(kx, ky, kz + 1));
                         const double curl_By = DzBx - DxBz;
-                        cell.UE.y = (ne_f > dens_cutoff) ? cell.UP.y - (c_4pi_e_h / ne_f) * curl_By : 0.0;
+                        cell.UE.y = face_has_plasma(cell, s.ym()) ? cell.UP.y - (c_4pi_e_h / ne_f) * curl_By : 0.0;
                     }
 
                     // --- FACE Z: UEz at (i+1/2, j+1/2, k) ---
@@ -322,7 +332,7 @@ void calc_electrons_velocity(Grid& grid, const Config::Parameters& params)
                                             + g * (dy_Bx(kx - 1, ky, kz) + dy_Bx(kx + 1, ky, kz)
                                                    + dy_Bx(kx, ky, kz - 1) + dy_Bx(kx, ky, kz + 1));
                         const double curl_Bz = DxBy - DyBx;
-                        cell.UE.z = (ne_f > dens_cutoff) ? cell.UP.z - (c_4pi_e_h / ne_f) * curl_Bz : 0.0;
+                        cell.UE.z = face_has_plasma(cell, s.zm()) ? cell.UP.z - (c_4pi_e_h / ne_f) * curl_Bz : 0.0;
                     }
                 }
         return;
@@ -339,30 +349,41 @@ void calc_electrons_velocity(Grid& grid, const Config::Parameters& params)
                 {
                     const double ne_f = 0.5 * (cell.NP + s.xm().NP);
                     const double curl_Bx = (s.yp().B.z - cell.B.z) - (s.zp().B.y - cell.B.y);
-                    cell.UE.x = (ne_f > dens_cutoff) ? cell.UP.x - (c_4pi_e_h / ne_f) * curl_Bx : 0.0;
+                    cell.UE.x = face_has_plasma(cell, s.xm()) ? cell.UP.x - (c_4pi_e_h / ne_f) * curl_Bx : 0.0;
                 }
 
                 // --- FACE Y: UEy at (i+1/2, j, k+1/2) ---
                 {
                     const double ne_f = 0.5 * (cell.NP + s.ym().NP);
                     const double curl_By = (s.zp().B.x - cell.B.x) - (s.xp().B.z - cell.B.z);
-                    cell.UE.y = (ne_f > dens_cutoff) ? cell.UP.y - (c_4pi_e_h / ne_f) * curl_By : 0.0;
+                    cell.UE.y = face_has_plasma(cell, s.ym()) ? cell.UP.y - (c_4pi_e_h / ne_f) * curl_By : 0.0;
                 }
 
                 // --- FACE Z: UEz at (i+1/2, j+1/2, k) ---
                 {
                     const double ne_f = 0.5 * (cell.NP + s.zm().NP);
                     const double curl_Bz = (s.xp().B.y - cell.B.y) - (s.yp().B.x - cell.B.x);
-                    cell.UE.z = (ne_f > dens_cutoff) ? cell.UP.z - (c_4pi_e_h / ne_f) * curl_Bz : 0.0;
+                    cell.UE.z = face_has_plasma(cell, s.zm()) ? cell.UP.z - (c_4pi_e_h / ne_f) * curl_Bz : 0.0;
                 }
             }
 }
 
 // Generalised Ohm's law on the Yee (C-grid) stencil:
 //   E = (1/c)*(UE × B) - ∇Pe/(e·ne) + η*(c/4π)*curl(B)
-// Cells below dens_cutoff have been filled artificially by set_threshold;
-// the hybrid approximation breaks down there, so E is set to zero.
-void calc_electric_field(Grid& grid, const Config::Parameters& params)
+// Cells filled artificially by set_threshold have been given a density they do
+// not have; the hybrid approximation breaks down there, so E is set to zero.
+// As in calc_electrons_velocity the question is put to the two cells sharing
+// the face rather than to their average, which would answer it wrongly for
+// exactly the rim where an emptied region meets the flow.
+//
+// Note what zero E means here beyond switching a formula off. Faraday's law
+// makes B evolve by -c*curl(E), so a region whose faces all carry E = 0 has its
+// magnetic field FROZEN. That is what holds the body's own dipole in place --
+// the body has no particles, so its cells are floored, so their E is zero --
+// and the freezing is therefore load-bearing rather than incidental. It also
+// applies to any emptied region outside the body, where it is not wanted, and
+// choosing a better rule for that case is a separate piece of work.
+void calc_electric_field(Grid& grid, Config::Parameters& params)
 {
     print_tm("calc_electric_field");
 
@@ -371,7 +392,22 @@ void calc_electric_field(Grid& grid, const Config::Parameters& params)
     const double k_B         = Constants::k_B();
     const double inv_c       = 1.0 / Constants::c();
     const double inv_h       = 1.0 / grid.step();
-    const double dens_cutoff = params.dens_cutoff;
+
+    const auto face_has_plasma = [](const Cell& a, const Cell& b) { return !a.floored() && !b.floored(); };
+
+    // Cold electrons carry no pressure, and "cold" is a statement about the
+    // model rather than about a number that happens to be small: the term is
+    // dropped outright instead of being multiplied by a zero Te. Numerically
+    // the two agree once Te is zeroed for the run (see simulate()); what the
+    // flag buys is that the model stays true if anything ever writes Te again,
+    // and three fewer differences per cell per step.
+    const bool cold = params.cold_electrons_enabled;
+
+    // Energy the resistive term of Ohm's law takes out of the magnetic field
+    // this step: the sum of eta*|j|^2 over faces, in erg/(s*cm^3). Each cell
+    // owns one face per direction, so the three sums below cover the box
+    // exactly once. Faces without plasma carry E = 0 and dissipate nothing.
+    double dissipation = 0.0;
 
     const index_t kd    = 1;
     const index_t to_kx = (grid.size_x() - kd);
@@ -383,7 +419,7 @@ void calc_electric_field(Grid& grid, const Config::Parameters& params)
     // eta damping would act on a different discrete mode than the one the
     // solver propagates. g = 0 reduces every D to the plain 2-point diff.
     const bool   iso = params.isotropic_curl_enabled;
-    const double g   = iso ? 1.0 / 24.0 : 0.0;
+    const double g   = iso ? params.isotropic_curl_weight : 0.0;
     const double w0  = 1.0 - 4.0 * g;
 
     const auto dx_By = [&grid](index_t i, index_t j, index_t k) { return grid(i + 1, j, k).B.y - grid(i, j, k).B.y; };
@@ -393,7 +429,7 @@ void calc_electric_field(Grid& grid, const Config::Parameters& params)
     const auto dz_Bx = [&grid](index_t i, index_t j, index_t k) { return grid(i, j, k + 1).B.x - grid(i, j, k).B.x; };
     const auto dz_By = [&grid](index_t i, index_t j, index_t k) { return grid(i, j, k + 1).B.y - grid(i, j, k).B.y; };
 
-#pragma omp parallel for collapse(3)
+#pragma omp parallel for collapse(3) reduction(+ : dissipation)
     for (index_t kx = kd; kx < to_kx; ++kx)
         for (index_t ky = kd; ky < to_ky; ++ky)
             for (index_t kz = kd; kz < to_kz; ++kz) {
@@ -403,7 +439,8 @@ void calc_electric_field(Grid& grid, const Config::Parameters& params)
                 // --- FACE X: Ex at (i, j+1/2, k+1/2) ---
                 {
                     const double ne_x = 0.5 * (cell.NP + s.xm().NP);
-                    const double grad_Pe_x = k_B * (cell.NP * cell.Te - s.xm().NP * s.xm().Te) * inv_h;
+                    const double grad_Pe_x =
+                        cold ? 0.0 : k_B * (cell.NP * cell.Te - s.xm().NP * s.xm().Te) * inv_h;
 
                     const double By_f = 0.5 * (cell.B.y + s.zp().B.y);
                     const double Bz_f = 0.5 * (cell.B.z + s.yp().B.z);
@@ -421,17 +458,22 @@ void calc_electric_field(Grid& grid, const Config::Parameters& params)
                                        + dz_By(kx, ky - 1, kz) + dz_By(kx, ky + 1, kz)))
                                    * inv_h;
                     const double eta_f   = 0.5 * (cell.eta + s.xm().eta);
+                    const double j_x     = c_4pi * curl_Bx;
 
-                    cell.E.x = (ne_x > dens_cutoff)
-                                   ? (UEz_f * By_f - UEy_f * Bz_f) * inv_c - grad_Pe_x / (e_charge * ne_x)
-                                         + eta_f * c_4pi * curl_Bx
-                                   : 0.0;
+                    if (face_has_plasma(cell, s.xm())) {
+                        cell.E.x = (UEz_f * By_f - UEy_f * Bz_f) * inv_c - grad_Pe_x / (e_charge * ne_x)
+                                   + eta_f * j_x;
+                        dissipation += eta_f * j_x * j_x;
+                    } else {
+                        cell.E.x = 0.0;
+                    }
                 }
 
                 // --- FACE Y: Ey at (i+1/2, j, k+1/2) ---
                 {
                     const double ne_y = 0.5 * (cell.NP + s.ym().NP);
-                    const double grad_Pe_y = k_B * (cell.NP * cell.Te - s.ym().NP * s.ym().Te) * inv_h;
+                    const double grad_Pe_y =
+                        cold ? 0.0 : k_B * (cell.NP * cell.Te - s.ym().NP * s.ym().Te) * inv_h;
 
                     const double Bz_f = 0.5 * (cell.B.z + s.xp().B.z);
                     const double Bx_f = 0.5 * (cell.B.x + s.zp().B.x);
@@ -449,17 +491,22 @@ void calc_electric_field(Grid& grid, const Config::Parameters& params)
                                        + dx_Bz(kx, ky, kz - 1) + dx_Bz(kx, ky, kz + 1)))
                                    * inv_h;
                     const double eta_f   = 0.5 * (cell.eta + s.ym().eta);
+                    const double j_y     = c_4pi * curl_By;
 
-                    cell.E.y = (ne_y > dens_cutoff)
-                                   ? (UEx_f * Bz_f - UEz_f * Bx_f) * inv_c - grad_Pe_y / (e_charge * ne_y)
-                                         + eta_f * c_4pi * curl_By
-                                   : 0.0;
+                    if (face_has_plasma(cell, s.ym())) {
+                        cell.E.y = (UEx_f * Bz_f - UEz_f * Bx_f) * inv_c - grad_Pe_y / (e_charge * ne_y)
+                                   + eta_f * j_y;
+                        dissipation += eta_f * j_y * j_y;
+                    } else {
+                        cell.E.y = 0.0;
+                    }
                 }
 
                 // --- FACE Z: Ez at (i+1/2, j+1/2, k) ---
                 {
                     const double ne_z = 0.5 * (cell.NP + s.zm().NP);
-                    const double grad_Pe_z = k_B * (cell.NP * cell.Te - s.zm().NP * s.zm().Te) * inv_h;
+                    const double grad_Pe_z =
+                        cold ? 0.0 : k_B * (cell.NP * cell.Te - s.zm().NP * s.zm().Te) * inv_h;
 
                     const double Bx_f = 0.5 * (cell.B.x + s.yp().B.x);
                     const double By_f = 0.5 * (cell.B.y + s.xp().B.y);
@@ -477,14 +524,24 @@ void calc_electric_field(Grid& grid, const Config::Parameters& params)
                                        + dy_Bx(kx, ky, kz - 1) + dy_Bx(kx, ky, kz + 1)))
                                    * inv_h;
                     const double eta_f   = 0.5 * (cell.eta + s.zm().eta);
+                    const double j_z     = c_4pi * curl_Bz;
 
-                    cell.E.z = (ne_z > dens_cutoff)
-                                   ? (UEy_f * Bx_f - UEx_f * By_f) * inv_c - grad_Pe_z / (e_charge * ne_z)
-                                         + eta_f * c_4pi * curl_Bz
-                                   : 0.0;
+                    if (face_has_plasma(cell, s.zm())) {
+                        cell.E.z = (UEy_f * Bx_f - UEx_f * By_f) * inv_c - grad_Pe_z / (e_charge * ne_z)
+                                   + eta_f * j_z;
+                        dissipation += eta_f * j_z * j_z;
+                    } else {
+                        cell.E.z = 0.0;
+                    }
                 }
             }
 
+    // Integrate the dissipated power over the box and over this step and add it
+    // to the run's running total. Written here and nowhere read back into the
+    // physics: with cold electrons there is no electron temperature for it to
+    // become, so without this counter the energy would simply leave the ledger.
+    const double cell_volume = grid.step() * grid.step() * grid.step();
+    params.resistive_dissipation += dissipation * cell_volume * params.tau;
 }
 
 } // namespace PIC

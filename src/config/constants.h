@@ -24,20 +24,26 @@ class Constants
     static constexpr double pi() { return 3.14159265358979323846; }
 
     // --- Derived constants used in OpenPIC formulas ---
+    //
+    // Written as expressions of the primaries above, never as typed-in numbers.
+    // They used to be typed in, rounded to six digits, and the rounding was not
+    // a labelling matter: e_mp multiplies the electric force in the particle
+    // push, and its literal was 3.2e-5 below e()/mp(), so every trajectory in
+    // the code carried that error.
 
     // Proton charge/mass ratio: e/mp
-    static constexpr double e_mp() { return 2.87175e+14; }
+    static constexpr double e_mp() { return e() / mp(); }
 
     // Coefficient for current density in Maxwell equations: c / (4 * pi * e)
     // Used to convert current/fields
-    static constexpr double c_4pi_e() { return 4.96679926e+18; }
+    static constexpr double c_4pi_e() { return c() / (4 * pi() * e()); }
 
     // c / (4 * pi) — prefactor in Ampere's law: J = (c/4π) * curl(B)
     // Units: cm/s
-    static constexpr double c_4pi() { return 2.38567258e+09; }
+    static constexpr double c_4pi() { return c() / (4 * pi()); }
 
     // Electron charge to mass ratio (needed for electron inertia)
-    static constexpr double e_me() { return 5.2728e+17; }
+    static constexpr double e_me() { return e() / me(); }
 
     // Boltzmann constant (erg/K)
     static constexpr double k_B() { return 1.380649e-16; }

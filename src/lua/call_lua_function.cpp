@@ -14,18 +14,19 @@ bool call_lua_function(const char* func_name)
     try {
         sol::protected_function f = sv[func_name];
         if (!f.valid()) {
-            fmt::print("Function '{}' not found in \"{}\"\n", func_name, PIC::Config::cfg_script_name());
+            console_write(fmt::format("Function '{}' not found in \"{}\"\n", func_name,
+                                      PIC::Config::cfg_script_name()));
             return false;
         }
 
         auto result = f();
         if (!result.valid()) {
             sol::error err = result;
-            fmt::print("Lua Runtime Error in '{}': {}\n", func_name, err.what());
+            console_write(fmt::format("Lua Runtime Error in '{}': {}\n", func_name, err.what()));
             return false;
         }
     } catch (const std::exception& e) {
-        fmt::print("C++ Exception: {}\n", e.what());
+        console_write(fmt::format("C++ Exception: {}\n", e.what()));
         return false;
     }
     return true;

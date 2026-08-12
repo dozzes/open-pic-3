@@ -66,6 +66,7 @@ struct Cell
         , Te(0.0)
         , eta(0.0)
         , state_(PIC::cs_active)
+        , floored_(false)
     {}
 
     static constexpr bool has_face_density = true;
@@ -86,6 +87,7 @@ struct Cell
         , Te(Te_)
         , eta(eta_)
         , state_(PIC::cs_active)
+        , floored_(false)
     {}
 
     Cell(double NP_,
@@ -112,6 +114,7 @@ struct Cell
         , Te(Te_)
         , eta(eta_)
         , state_(PIC::cs_active)
+        , floored_(false)
     {}
 
     // Rule of zero: every member is copyable/movable on its own, so the
@@ -121,11 +124,25 @@ struct Cell
     void           set_state(PIC::CellState new_state) { state_ = new_state; }
     PIC::CellState state() const { return state_; }
 
+    // True when grid_threshold had to raise this cell's NP to the floor because
+    // it held (almost) no particles, so its NP is a placeholder rather than a
+    // measurement.
+    //
+    // This has to be recorded because it cannot be recovered afterwards: the
+    // floor is ASSIGNED, not computed, so a floored cell and a cell whose
+    // density genuinely sits at the floor carry bit-identical NP while meaning
+    // opposite things. Every test of the form "NP < dens_cutoff" therefore
+    // answers false for exactly the cells it was written to catch. The two
+    // threshold modes even floor to different values, which no single
+    // comparison could cover in any case.
+    void set_floored(bool floored) { floored_ = floored; }
+    bool floored() const { return floored_; }
+
     bool operator==(const Cell& other) const
     {
         return (this->NP == other.NP && this->B == other.B && this->E == other.E && this->UE == other.UE
                 && this->UP == other.UP && this->UP_NP == other.UP_NP && this->Te == other.Te && this->eta == other.eta
-                && this->state_ == other.state_);
+                && this->state_ == other.state_ && this->floored_ == other.floored_);
     }
 
     double    NP;    // ions density (cm^-3)
@@ -140,6 +157,7 @@ struct Cell
 
   private:
     PIC::CellState state_;
+    bool           floored_;
 };
 
 std::ostream& operator<<(std::ostream& out, const Cell& cell);

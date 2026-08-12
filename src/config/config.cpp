@@ -95,18 +95,27 @@ bool PIC::Config::Parameters::is_valid() const
                   && N_scale > 0.0 && E_scale > 0.0 && B_scale > 0.0);
 
     // Parameter conflict diagnostics (warnings, not errors).
-    if (Spitzer_eta_floor_mult > 1e-3 && cold_electrons_enabled) {
+    if (Spitzer_eta_floor_mult != 1e-3 && cold_electrons_enabled) {
         std::cerr << "\nWARNING: Spitzer_eta_floor_mult=" << Spitzer_eta_floor_mult
                   << " is set, but cold_electrons_enabled=true.\n"
-                  << "         FRONTFLOOR has NO EFFECT in COLD mode (no Spitzer eta base).\n"
-                  << "         Either: (1) set cold_electrons_enabled=false for TE mode,\n"
-                  << "            or (2) remove Spitzer_eta_floor_mult if using COLD.\n\n";
+                  << "         It is IGNORED. With cold electrons eta is exactly the declared\n"
+                  << "         resistivity (capped only by explicit-scheme stability), so the\n"
+                  << "         Spitzer floor and ceiling do not apply. Remove the line, or set\n"
+                  << "         cold_electrons_enabled=false if the thermal closure was meant.\n\n";
     }
 
     if (isotropic_curl_enabled && h > 3.0 * L_scale) {
         std::cerr << "\nWARNING: isotropic_curl_enabled=true but h/d_i=" << (h / L_scale)
                   << " >> 1.\n"
                   << "         Benefit of isotropic curl minimal at coarse grids.\n\n";
+    }
+
+    if (!isotropic_curl_enabled && isotropic_curl_weight != 1.0 / 24.0) {
+        std::cerr << "\nWARNING: isotropic_curl_weight=" << isotropic_curl_weight
+                  << " is set, but isotropic_curl_enabled=false.\n"
+                  << "         The plain 2-point Yee curl is used and the weight is ignored,\n"
+                  << "         so a g scan would silently compute the same point twice.\n"
+                  << "         Set isotropic_curl_enabled=true; g=0 is this flag off.\n\n";
     }
 
     return valid;
@@ -140,6 +149,16 @@ namespace PIC {
 
 std::ostream& operator<<(std::ostream& os, const Config::Parameters& params)
 {
+    // Knobs of the thermal closure that the cold one never reads: the eta(Te)
+    // law does not run, so its reference, its smoothing and its floor are not
+    // consulted, and the heat solver returns on the flag before it looks at
+    // chi. Printed with the mark rather than hidden, because a case that set
+    // one of them meant something by it and needs to see that it did not take.
+    // The reference temperature keeps a job even here -- the grid dump divides
+    // its Te column by it -- so it is marked differently from the rest.
+    const char* const unread   = params.cold_electrons_enabled ? "   [cold: not read]" : "";
+    const char* const dump_ref = params.cold_electrons_enabled ? "   [cold: scales the dumped Te only]" : "";
+
     os << "\nOpenPIC runtime configuration"
        << "\n----------------------------------------------------------------"
        << "\n  script                 " << params.cfg_script_name
@@ -194,13 +213,17 @@ std::ostream& operator<<(std::ostream& os, const Config::Parameters& params)
                                                                  : "Undefined")
        << "\n  random seed            " << params.random_seed
        << "\n  isotropic curl         " << params.isotropic_curl_enabled
+       // The weight that actually acts, not the one that was stored: with the
+       // flag off the solver runs the plain Yee curl, which is g = 0.
+       << "\n  isotropic curl g       "
+       << (params.isotropic_curl_enabled ? params.isotropic_curl_weight : 0.0)
        << "\n  cold electrons         " << params.cold_electrons_enabled
        << "\n  filtering              " << params.use_filtering
-       << "\n  electron heat chi      " << params.electron_thermal_conductivity
+       << "\n  electron heat chi      " << params.electron_thermal_conductivity << unread
        << "\n  resistivity            " << params.resistivity
-       << "\n  Spitzer Te ref         " << params.Spitzer_Te_ref
-       << "\n  Spitzer Te smooth pass " << params.Spitzer_Te_smooth_passes
-       << "\n  Spitzer eta floor mult " << params.Spitzer_eta_floor_mult
+       << "\n  Spitzer Te ref         " << params.Spitzer_Te_ref << dump_ref
+       << "\n  Spitzer Te smooth pass " << params.Spitzer_Te_smooth_passes << unread
+       << "\n  Spitzer eta floor mult " << params.Spitzer_eta_floor_mult << unread
        << "\n  hyper resistivity      " << params.hyper_resistivity
        << "\n  kappa friction         " << params.kappa_friction
        << "\n  kappa B ref            " << params.kappa_B_ref

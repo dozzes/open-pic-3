@@ -66,6 +66,15 @@ class Config
         bool save_grid_y_plains = false;
         bool save_grid_z_plains = false;
 
+        // Which levels of an enabled direction to write: -1 is every level (the
+        // whole volume, sliced), a level index is that one plane and nothing
+        // else. The analysis reads a single slice through the beam, so a long
+        // series names it here -- writing the other few hundred levels only to
+        // delete them again costs the run more than the rest of the save step.
+        int save_grid_x_plain_index = -1;
+        int save_grid_y_plain_index = -1;
+        int save_grid_z_plain_index = -1;
+
         std::string os_name;
         index_t process_num = 1;
         index_t process_rank = 0;
@@ -84,6 +93,27 @@ class Config
         GridThreshold   grid_threshold = GridThreshold::Min_Density;
         double          electron_thermal_conductivity = 0.0; // Isotropic electron thermal diffusivity chi_e [cm^2/s].
         double          resistivity = 0.0;
+        double          resistive_dissipation = 0.0; // [erg] Running total of the
+                                        // energy the resistive term of Ohm's law has taken out of
+                                        // the magnetic field since the run began, accumulated in
+                                        // calc_electric_field as sum(eta*|j|^2)*h^3*tau over faces
+                                        // and steps. Written by the solver, read only by the
+                                        // diagnostics, where it becomes the W_eta column of
+                                        // energy.txt; nothing in the physics reads it back.
+                                        // With thermal electrons the same energy also appears as a
+                                        // rise in Te, so the two are the same joule counted in two
+                                        // ledgers and must not be added together. With cold
+                                        // electrons this is the only place it is counted at all --
+                                        // the closure has no electron temperature to put it in.
+                                        // Two things to know before comparing it against the other
+                                        // energy columns. It covers the interior only: the field
+                                        // solver skips the outermost cell layer, whose E comes from
+                                        // the boundary conditions, while diag.lua sums its columns
+                                        // over the whole box. And it counts one channel of the
+                                        // magnetic-energy budget, not all of them -- E is also
+                                        // forced to zero on faces touching a floored cell, which
+                                        // moves magnetic energy without passing through here.
+                                        // Per-run, not per-process: simulate() zeroes it.
         double          Spitzer_Te_ref = 0.0; // Reference temperature (K) at which resistivity is defined.
                                         // eta(Te) = resistivity * (Spitzer_Te_ref / Te)^1.5
                                         // Set to 0 to disable Spitzer scaling (constant resistivity).
@@ -136,7 +166,7 @@ class Config
                                         // 0 disables all three channels (default).
         double          kappa_B_ref = 0.0; // [G] Reference field B0 for kappa_friction --
                                         // the legacy code's field unit h0 (the uniform background field,
-                                        // i.e. Bz0 for this problem). Must be > 0 for the kappa
+                                        // i.e. |B0| for this problem). Must be > 0 for the kappa
                                         // mode to engage.
         bool            isotropic_curl_enabled = false; // Transversely-smoothed
                                         // (Cole-Karkkainen-style) curl stencils in the field
@@ -152,6 +182,14 @@ class Config
                                         // The isotropic part of the h^2 dispersion error remains.
                                         // Default false reproduces the classic 2-point Yee curl
                                         // bit-for-bit.
+        double          isotropic_curl_weight = 1.0 / 24.0; // The g above. Only
+                                        // 1/24 cancels the anisotropic term; every other value
+                                        // leaves a known residue and is there to be scanned, which
+                                        // is how one tells a solver-anisotropy effect (varies with
+                                        // g) from one that does not. Negative g doubles the
+                                        // anisotropy instead of cancelling it -- the control that
+                                        // makes the scan two-sided. Read only when
+                                        // isotropic_curl_enabled is true; g = 0 is that flag off.
         bool            cold_electrons_enabled = true; // Electron model: cold (no resistivity/heat)
                                         // vs. thermodynamic (Spitzer resistivity, kappa conduction).
         CFLSeverity      CFL_severity = CFLSeverity::Stop;
@@ -166,6 +204,7 @@ class Config
         void set_Spitzer_eta_floor_mult(double val) { Spitzer_eta_floor_mult = val; }
         void set_Spitzer_Te_ref(double val) { Spitzer_Te_ref = val; }
         void set_isotropic_curl_enabled(bool val) { isotropic_curl_enabled = val; }
+        void set_isotropic_curl_weight(double val) { isotropic_curl_weight = val; }
         void set_cold_electrons_enabled(bool val) { cold_electrons_enabled = val; }
         void set_kappa_friction(double val) { kappa_friction = val; }
         void set_kappa_B_ref(double val) { kappa_B_ref = val; }
@@ -207,6 +246,9 @@ class Config
     static bool save_grid_x_plains() { return params.save_grid_x_plains; }
     static bool save_grid_y_plains() { return params.save_grid_y_plains; }
     static bool save_grid_z_plains() { return params.save_grid_z_plains; }
+    static int  save_grid_x_plain_index() { return params.save_grid_x_plain_index; }
+    static int  save_grid_y_plain_index() { return params.save_grid_y_plain_index; }
+    static int  save_grid_z_plain_index() { return params.save_grid_z_plain_index; }
 
     static std::string os_name() { return params.os_name; }
     static index_t process_num() { return params.process_num; }
@@ -248,8 +290,9 @@ class Config
     static void             set_magnetic_field_alg(MagneticFieldAlg alg) { params.magnetic_field_alg = alg; }
     static MagneticFieldAlg magnetic_field_alg() { return params.magnetic_field_alg; }
 
-    static bool isotropic_curl_enabled() { return params.isotropic_curl_enabled; }
-    static bool cold_electrons_enabled() { return params.cold_electrons_enabled; }
+    static bool   isotropic_curl_enabled() { return params.isotropic_curl_enabled; }
+    static double isotropic_curl_weight() noexcept { return params.isotropic_curl_weight; }
+    static bool   cold_electrons_enabled() { return params.cold_electrons_enabled; }
 
     // No setter: Lua writes Parameters::electron_thermal_conductivity directly
     // (bind_to_lua), and 0.0 is a legal value (disables the heat solver).

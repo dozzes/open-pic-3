@@ -100,6 +100,15 @@ class HeatSolver
     {
         print_tm("HeatSolver::solve");
 
+        // Cold electrons have no internal energy to conduct: Te is zero for the
+        // whole run (zeroed in simulate()) and nothing else writes it. The chi
+        // test below is not enough on its own -- the library sets chi = 0 for
+        // this closure, but a case may state its own chi afterwards, and the
+        // sweep would then write Te = max(T_new, 1e-4) over the whole interior,
+        // contradicting the model and the line the run just logged.
+        if (Config::cold_electrons_enabled())
+            return;
+
         double chi_base = Config::electron_thermal_conductivity();
         if (chi_base <= 0.0)
             return;
@@ -124,11 +133,13 @@ class HeatSolver
             for (int iy = 0; iy < ny; ++iy) {
                 for (int iz = 0; iz < nz; ++iz) {
                     const Cell& c = grid(ix, iy, iz);
-                    // No plasma → no electron heat flux.
-                    // Using dens_cutoff (same floor as set_threshold) prevents
-                    // heat diffusion into vacuum cells and Te runaway there.
+                    // No plasma → no electron heat flux. Asking the cell whether
+                    // grid_threshold floored it, rather than comparing its NP
+                    // against the floor, is the only test that answers: the
+                    // floor is assigned, so a floored cell compares equal to it,
+                    // not below it, and heat used to diffuse into vacuum anyway.
                     const size_t idx = (ix * ny + iy) * nz + iz;
-                    chi_snap[idx] = c.NP < dens_cutoff ? 0.0 : c.NP;
+                    chi_snap[idx] = c.floored() ? 0.0 : c.NP;
                     capacity_snap[idx] = std::max(c.NP, dens_cutoff);
                 }
             }

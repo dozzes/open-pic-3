@@ -1012,10 +1012,15 @@ void test_particle_can_move_single_lookup_path()
     reset_test_config(1.0, 0.1);
     Grid grid(6, 6, 6, 1.0);
     Particles particles;
-    particles.resize(3);
+    particles.resize(4);
     particles.set(0, 0, 2.25, 2.25, 2.25, 0.0, 0.0, 0.0, 1.0);
     particles.set(1, 0, -0.25, 2.25, 2.25, 0.0, 0.0, 0.0, 1.0);
     particles.set(2, 0, 3.25, 3.25, 3.25, 0.0, 0.0, 0.0, 1.0);
+    // 6 nodes span cells 0..4, so 4.25 is in the LAST cell. The guard layer is
+    // one cell at each face, and this end of it used to be missing: the test
+    // read the node count as a cell count, so the high face had no guard and
+    // the live region sat half a cell off the centre of the box.
+    particles.set(3, 0, 4.25, 2.25, 2.25, 0.0, 0.0, 0.0, 1.0);
     grid(3, 3, 3).set_state(PIC::cs_absorptive);
 
     expect_true("particle_can_move.active", is_particle_can_move_standard(particles, 0, grid));
@@ -1023,6 +1028,8 @@ void test_particle_can_move_single_lookup_path()
     expect_true("particle_can_move.negative_marked", particles.is_inactive(1));
     expect_true("particle_can_move.absorptive_rejected", !is_particle_can_move_standard(particles, 2, grid));
     expect_true("particle_can_move.absorptive_marked", particles.is_inactive(2));
+    expect_true("particle_can_move.last_cell_rejected", !is_particle_can_move_standard(particles, 3, grid));
+    expect_true("particle_can_move.last_cell_marked", particles.is_inactive(3));
 }
 
 // An escaped exception (e.g. the CFL abort thrown by move_particles_half_time)

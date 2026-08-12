@@ -22,6 +22,10 @@ void calc_magnetic_field_pstd_half_time(Grid& grid, const Config::Parameters& pa
 void calc_electrons_velocity(Grid& grid, const Config::Parameters& params);
 
 // Generalised Ohm's law: E = (UE x B)/c - grad(Pe)/(e*ne) + eta*(c/4pi)*curl(B).
-void calc_electric_field(Grid& grid, const Config::Parameters& params);
+// Takes params by non-const reference because it is the one solver that writes
+// back: the resistive term is where field energy is dissipated, so this is the
+// only place that can count it, and the total goes into
+// Parameters::resistive_dissipation.
+void calc_electric_field(Grid& grid, Config::Parameters& params);
 
 } // namespace PIC

@@ -6,6 +6,7 @@
 #include <string>
 #include <map>
 #include <deque>
+#include <vector>
 
 class MarkerParticles
 {
@@ -15,6 +16,12 @@ class MarkerParticles
     void             insert_idx(const std::string& name, index_t particle_idx);
     void             remove_group(const std::string& name);
     void             remove_idx(index_t idx);
+
+    // Drop the listed indices, which must be sorted ascending. Unlike
+    // remove_idx() this does NOT renumber the survivors: it is the counterpart
+    // of slot reclamation, where a hole is refilled in place and nothing moves.
+    void             forget_idxs(const std::vector<index_t>& sorted_idxs);
+
     void             clear() { markers_ = MapNameToMarkers(); }
     void             set_diagnostics(PIC::Diagnostics diag) { diag_ = diag; }
     PIC::Diagnostics diagnostics() { return diag_; }
