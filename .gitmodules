@@ -1,0 +1,3 @@
+[submodule "sim/tasks/examples"]
+	path = sim/tasks/examples
+	url = https://github.com/dozzes/openpic-examples.git
