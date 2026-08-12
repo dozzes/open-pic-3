@@ -3,44 +3,60 @@
 -- grid equivalence checks; run by tools/Run-MpiTaskGridChecks.ps1.
 -- Covers the electron-thermodynamics path (eta(Te), Joule/adiabatic Te update).
 
-package.path = package.path .. ";../../../lib/?.lua"
+package.path = package.path .. ";../../../lib/groups/?.lua;../../../lib/?.lua"
 local cgs = require("cgs")
 
-case_name = "MPI_TEST MA2_D44_UNIF_THERM: short thermal-electron FDTD grid regression"
+local state = {}
 
-backgr_mi   = 1 * cgs.mp
-backgr_dens = 1.0e+15
-backgr_Z    = 1
+state.case_name = "MPI_TEST MA2_D44_UNIF_THERM: short thermal-electron FDTD grid regression"
+state.magnetic_field = { B0 = { x = 0.0, y = 0.0, z = 100.0 } }
+state.magnetic_field_alg = MagneticFieldAlg.FDTD
+state.electrons = "thermal"
+state.h_over_RL = 0.1
+state.pstd_quick_test_steps = nil
 
-backgr_flow_Ma_x = 0.0
-backgr_flow_Ma_y = 0.0
-backgr_flow_Ma_z = 0.0
+state.groups = {
+    {
+        name           = "cloud",
+        role           = "beam",
+        mi             = 1 * cgs.mp,
+        Z              = 1,
+        macro_on_step  = 3,
+        macro_packing  = "lattice",
+        jitter_enabled = false,
+        config         = {
+            geometry      = "ellipsoid",
+            particles_num = 6.0e+18,
+            Ma            = 2.0,
+            Rx            = 5.7605980461319595,
+            Ry            = 5.7605980461319595,
+            Rz            = 5.7605980461319595,
+        },
+    },
+    {
+        name           = "backgr",
+        role           = "background",
+        mi             = 1 * cgs.mp,
+        Z              = 1,
+        macro_on_step  = 1,
+        macro_packing  = "lattice",
+        jitter_enabled = false,
+        config         = {
+            geometry = "uniform_lattice",
+            density  = 1.0e+15,
+            flow_Ma  = { x = 0.0, y = 0.0, z = 0.0 },
+        },
+    },
+}
 
-Bz0 = 100.0
+-- Tt exists only once the scales are derived, so the duration is stated down
+-- here rather than up top with the other settings.
+local physics = require("physics")
+physics.derive_scales(state)
 
-cloud_mi       = 1 * cgs.mp
-cloud_ions_num = 6.0e+18
-cloud_Z        = 1
-Ma             = 2.0
+state.braking_times = 0.8
 
-magnetic_field_alg     = MagneticFieldAlg.FDTD
-
--- Finite Te: physics.lua sets Te = 1 eV and Spitzer resistivity.
-cold_electrons_enabled = false
-
-cloud_jitter_enabled   = false
-backgr_jitter_enabled  = false
-pstd_quick_test_steps  = nil
-
-points_on_RL         = 10
-h_R0                 = 4.0
-break_times          = 0.8
-cloud_parts_on_step  = 3
-backgr_parts_on_step = 1
-
-require("sim_core").run()
-
--- Same closure as the production twin: zero electron heat transport.
+require("sim_core").run(state)
 pic_parameters.electron_thermal_conductivity = 0.0
 
 pic_parameters.time_steps = math.min(pic_parameters.time_steps, 2)

@@ -7,7 +7,7 @@
 local P = {}
 
 local cgs = require("cgs")
-local physics = require("physics")
+local physics = require("verification_physics")
 
 local function default(value, fallback)
     if value == nil then return fallback end
@@ -35,10 +35,16 @@ local function install_cylindrical_sources(params, nodes, h)
         source.vz = default(source.vz, 0.0)
         source.density = default(source.density, params.backgr_dens)
         source.ni = source.density * h * h * h
-        source.y0 = source.y0 or h
-        source.y1 = source.y1 or ((nodes - 2) * h)
-        source.z0 = source.z0 or h
-        source.z1 = source.z1 or ((nodes - 2) * h)
+        -- The initial lattice's phase and extent, (n+0.5)*h for n = 1 .. nodes-3:
+        -- source plasma then lands exactly where the load it joins stands, and
+        -- clears the kill zone by half a cell at both ends. Whole nodes, h to
+        -- (nodes-2)*h, put the end rows on the kill line at one end and past it
+        -- at the other -- check_particle.cpp keeps a particle while its home cell
+        -- is neither the first nor the last of the nodes-1 cells.
+        source.y0 = source.y0 or (1.5 * h)
+        source.y1 = source.y1 or ((nodes - 2.5) * h)
+        source.z0 = source.z0 or (1.5 * h)
+        source.z1 = source.z1 or ((nodes - 2.5) * h)
     end
 
     function on_iteration_begin()
@@ -81,7 +87,7 @@ end
 
 function P.run(params)
     require("print_mpi")
-    require("callbacks")
+    require("verification_callbacks")
 
     proc_idx = pic_parameters.process_idx
 
@@ -152,19 +158,29 @@ function P.run(params)
 
     backgr_flow_boundary_cells_x = 2
     backgr_flow_boundary_cells_yz = 1
-    -- Injection plane phase (callbacks.lua: add_inflow_plane_x) must match the
-    -- initial lattice phase below (x=(i+0.5)*h), or the two interleave with a
-    -- 0.5h offset -- a density seam that then rigidly translates through the
-    -- box at backgr_vx and shows up as a transient NP anomaly when it crosses
-    -- a sampling point (diagnosed 2026-07-18 via INFLOW_DENSITY_CONSERVATION).
-    -- Must stay >= h: check_particle.cpp's is_particle_can_scatter kills any
-    -- particle whose home cell index is < kd=1, i.e. x < h -- 0.5*h (tried
-    -- first) puts injected particles inside that kill zone and they vanish
-    -- on the same step they're injected. 1.5*h is the smallest offset that
-    -- is both phase-matched ((n+0.5)*h for n=1) and outside the kill zone.
+    -- Where the injected planes (verification_callbacks.lua: add_inflow_plane_x)
+    -- start on each axis. All three carry the initial lattice's phase below,
+    -- (n+0.5)*h, so that injected plasma lands exactly where the initial load
+    -- stands.
+    --
+    -- Along X the phase is what keeps the plasma uniform: the injected planes
+    -- queue up behind the initial ones, and half a cell of offset leaves a gap
+    -- of 1.5h instead of h at the junction -- a density seam that then rigidly
+    -- translates through the box at backgr_vx and shows up as a transient NP
+    -- anomaly when it crosses a sampling point (diagnosed 2026-07-18 via
+    -- INFLOW_DENSITY_CONSERVATION).
+    --
+    -- Across the flow there is no such junction -- nothing moves in Y or Z, so a
+    -- given plane keeps its transverse sites forever, and a lattice of spacing h
+    -- deposits exactly uniform density at any phase. What the phase buys there is
+    -- clearance: starting at h put the outermost injected row exactly on the kill
+    -- line (check_particle.cpp keeps a particle while its coordinate is >= h), so
+    -- the first roundoff-sized push decided by coin toss whether that row lived,
+    -- and it left the near-wall density profile of injected plasma half a cell
+    -- off the initial load's.
     backgr_particle_boundary_width_x = 1.5 * h
-    backgr_particle_boundary_width_y = h
-    backgr_particle_boundary_width_z = h
+    backgr_particle_boundary_width_y = 1.5 * h
+    backgr_particle_boundary_width_z = 1.5 * h
     backgr_part_dist = h
     backgr_ni = backgr_dens * h * h * h
 
@@ -220,19 +236,42 @@ function P.run(params)
     end
 
     local particle_positions = {}
-    for i = 1, nodes_x - 2 do
-    for j = 1, nodes_y - 2 do
-    for k = 1, nodes_z - 2 do
-        particle_positions[#particle_positions + 1] = {
-            x = (i + 0.5) * h,
-            y = (j + 0.5) * h,
-            z = (k + 0.5) * h
-        }
+    local ppc = params.particles_per_cell or { x = 1, y = 1, z = 1 }
+    local ppc_x = default(ppc.x, 1)
+    local ppc_y = default(ppc.y, 1)
+    local ppc_z = default(ppc.z, 1)
+    assert(ppc_x >= 1 and ppc_y >= 1 and ppc_z >= 1,
+        "particles_per_cell components must be positive")
+    local macro_per_cell = ppc_x * ppc_y * ppc_z
+    -- Cell indices, not node indices: a grid of N nodes spans N-1 cells, 0..N-2,
+    -- and check_particle.cpp keeps one cell of absorbing layer at each face, so
+    -- the live cells are 1 .. N-3. Filling up to N-2, as this used to, put the
+    -- outermost plane of every face in the layer that is now swept.
+    for i = 1, nodes_x - 3 do
+    for j = 1, nodes_y - 3 do
+    for k = 1, nodes_z - 3 do
+        for si = 0, ppc_x - 1 do
+        for sj = 0, ppc_y - 1 do
+        for sk = 0, ppc_z - 1 do
+            particle_positions[#particle_positions + 1] = {
+                x = (i + (si + 0.5) / ppc_x) * h,
+                y = (j + (sj + 0.5) / ppc_y) * h,
+                z = (k + (sk + 0.5) / ppc_z) * h
+            }
+        end
+        end
+        end
     end
     end
     end
 
-    pic_particles.size = #particle_positions * (1 + #extra_groups)
+    local initialized_extra_count = 0
+    for _, eg in ipairs(extra_groups) do
+        if eg.initialize ~= false then
+            initialized_extra_count = initialized_extra_count + 1
+        end
+    end
+    pic_particles.size = #particle_positions * (1 + initialized_extra_count)
     local backgr_group_id = pic_particle_groups:get_group("backgr").id
     for p = 1, #particle_positions do
         local pos = particle_positions[p]
@@ -244,17 +283,21 @@ function P.run(params)
         if params.density_fn then
             dens = params.density_fn(pos.x, pos.y, pos.z)
         end
-        pic_particles:set(p - 1, backgr_group_id, pos.x, pos.y, pos.z, v.x, v.y, v.z, dens * h * h * h)
+        pic_particles:set(p - 1, backgr_group_id, pos.x, pos.y, pos.z, v.x, v.y, v.z,
+            dens * h * h * h / macro_per_cell)
     end
 
     local next_index = #particle_positions
     for gi, eg in ipairs(extra_groups) do
-        local group_id = pic_particle_groups:get_group(eg.name).id
-        for p = 1, #particle_positions do
-            local pos = particle_positions[p]
-            pic_particles:set(next_index, group_id, pos.x, pos.y, pos.z,
-                eg.velocity.x, eg.velocity.y, eg.velocity.z, eg.density * h * h * h)
-            next_index = next_index + 1
+        if eg.initialize ~= false then
+            local group_id = pic_particle_groups:get_group(eg.name).id
+            for p = 1, #particle_positions do
+                local pos = particle_positions[p]
+                pic_particles:set(next_index, group_id, pos.x, pos.y, pos.z,
+                    eg.velocity.x, eg.velocity.y, eg.velocity.z,
+                    eg.density * h * h * h / macro_per_cell)
+                next_index = next_index + 1
+            end
         end
     end
 
