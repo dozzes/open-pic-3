@@ -27,7 +27,10 @@ template <typename Ret, typename... Args> Ret Call(sol::state_view lua, const st
     if constexpr (std::is_void_v<Ret>) {
         return;
     } else {
-        return result.get<Ret>();
+        // `template` is required here: `result` depends on the enclosing
+        // template's parameters, so GCC 15 parses `get<` as a comparison
+        // without it. MSVC accepts either form.
+        return result.template get<Ret>();
     }
 }
 } // namespace ScriptBridge
