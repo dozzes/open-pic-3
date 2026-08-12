@@ -1,0 +1,28 @@
+# Git decides what is text and normalizes every text file to LF in the
+# repository. Without this the answer comes from each contributor's
+# core.autocrlf setting, and a machine configured differently from the last one
+# rewrites whole files on commit -- a one-line change then arrives as a diff
+# touching every line of the file.
+#
+# eol=lf keeps the working copy in LF as well, on Windows too. Visual Studio,
+# VS Code and MSVC all read LF without complaint, and matching the working copy
+# to the repository is what makes the normalization stable rather than a
+# conversion that happens twice on every checkout.
+* text=auto eol=lf
+
+# cmd.exe is the exception: it reads a batch file line by line as it executes
+# it, and an LF-only line inside a block can be mis-parsed. These two stay CRLF
+# in the working copy.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# The extensions git cannot tell from content alone, or would guess wrong on.
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.pdf  binary
+*.psd  binary
+*.pgm  binary
+*.srf  binary
+*.zip  binary
