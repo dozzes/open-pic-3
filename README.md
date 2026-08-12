@@ -23,8 +23,11 @@ Run these commands from a **Developer Command Prompt for Visual Studio 2022**.
 
 ### 1. Clone the Repository
 
+The example cases live in their own repository, mounted here as a submodule, so
+clone recursively:
+
 ```bat
-git clone https://github.com/dozzes/open-pic-3.git
+git clone --recurse-submodules https://github.com/dozzes/open-pic-3.git
 cd open-pic-3
 ```
 
@@ -43,11 +46,17 @@ build\bin\Release\open-pic.exe
 
 ### 3. Run a Verification Case
 
-Run the following command from the repository root:
+Change into the case directory and pass only the file name:
 
 ```bat
-build\bin\Release\open-pic.exe sim\tasks\04_VERIFICATION\UNIFORM_EQUILIBRIUM\main.lua
+cd sim\tasks\04_VERIFICATION\UNIFORM_EQUILIBRIUM
+..\..\..\..\build\bin\Release\open-pic.exe main.lua
 ```
+
+The working directory matters. OpenPIC does not change directory on startup, so
+the `package.path` line at the top of every case and the `diag/` output
+directory are both resolved against wherever the executable was launched from.
+Started from the repository root, a case cannot find the shared Lua library.
 
 Diagnostic files are written to the `diag/` directory inside the simulation case directory.
 
@@ -62,8 +71,11 @@ sudo apt install -y build-essential cmake
 
 ### 2. Clone the Repository
 
+The example cases live in their own repository, mounted here as a submodule, so
+clone recursively:
+
 ```bash
-git clone https://github.com/dozzes/open-pic-3.git
+git clone --recurse-submodules https://github.com/dozzes/open-pic-3.git
 cd open-pic-3
 ```
 
@@ -82,20 +94,17 @@ build/bin/open-pic
 
 ### 4. Run a Verification Case
 
-Run the following command from the repository root:
-
-```bash
-./build/bin/open-pic sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM/main.lua
-```
-
-Alternatively, change to the simulation case directory and pass only the Lua file name:
+Change into the case directory and pass only the file name:
 
 ```bash
 cd sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM
-~/open-pic-3/build/bin/open-pic main.lua
+../../../../build/bin/open-pic main.lua
 ```
 
-The Lua file path is resolved relative to the current working directory, not the repository root.
+The working directory matters. OpenPIC does not change directory on startup, so
+the `package.path` line at the top of every case and the `diag/` output
+directory are both resolved against wherever the executable was launched from.
+Started from the repository root, a case cannot find the shared Lua library.
 
 ## Build with MPI Support
 
@@ -308,38 +317,45 @@ For MPI execution options and recommended OpenMP settings, see
 
 ## Run
 
-Run the uniform-equilibrium verification case.
-
-Windows:
-
-```text
-build\bin\Release\open-pic.exe sim\tasks\04_VERIFICATION\UNIFORM_EQUILIBRIUM\main.lua
-```
-
-Ubuntu/Linux:
-
-```bash
-./build/bin/open-pic sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM/main.lua
-```
-
-The Lua path is relative to the current directory, not the repo root — if
-you `cd` into the case directory first, pass just `main.lua`.
-
-### MPI Execution
-
-The following example starts four MPI ranks with four OpenMP threads per rank.
+Run the uniform-equilibrium verification case from its own directory.
 
 Windows:
 
 ```bat
-set OMP_NUM_THREADS=4
-mpiexec -n 4 build-mpi\bin\Release\open-pic_mpi.exe -mpi sim\tasks\04_VERIFICATION\UNIFORM_EQUILIBRIUM\main.lua
+cd sim\tasks\04_VERIFICATION\UNIFORM_EQUILIBRIUM
+..\..\..\..\build\bin\Release\open-pic.exe main.lua
 ```
 
 Ubuntu/Linux:
 
 ```bash
-OMP_NUM_THREADS=4 mpiexec -n 4 ./build-mpi/bin/open-pic_mpi -mpi sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM/main.lua
+cd sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM
+../../../../build/bin/open-pic main.lua
+```
+
+Both the Lua path and the relative entries in `package.path` are resolved
+against the current directory, not the repository root, and the executable does
+not change directory on startup. Launching a case from anywhere other than its
+own directory leaves `require` unable to find the shared Lua library.
+
+### MPI Execution
+
+The following example starts four MPI ranks with four OpenMP threads per rank.
+Run it from the case directory, for the same reason.
+
+Windows:
+
+```bat
+cd sim\tasks\04_VERIFICATION\UNIFORM_EQUILIBRIUM
+set OMP_NUM_THREADS=4
+mpiexec -n 4 ..\..\..\..\build-mpi\bin\Release\open-pic_mpi.exe -mpi main.lua
+```
+
+Ubuntu/Linux:
+
+```bash
+cd sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM
+OMP_NUM_THREADS=4 mpiexec -n 4 ../../../../build-mpi/bin/open-pic_mpi -mpi main.lua
 ```
 
 A successful run creates diagnostic output under the simulation run directory.
@@ -439,25 +455,34 @@ for the complete verification and regression-checking workflow.
 
 Each case is run and compared against its analytic reference manually (see the case's `main.lua` header for the derivation); there is no automated pass/fail gate or stored benchmark output in the repository yet.
 
-## Example Results
+## Example Cases
 
-Add one or more representative OpenPIC results here, such as:
+The verification cases above check that the code is correct; the example cases
+show what it is for. Thirteen of them, in
+[openpic-examples](https://github.com/dozzes/openpic-examples), model the
+expansion of a plasma cloud into a magnetized background plasma, varying the
+Alfvén Mach number, the shape of the background field, and the speed of the
+background flow.
 
-* plasma-density slices;
-* magnetic-field distributions;
-* expanding-cloud fronts;
-* particle distributions;
-* conservation-error plots;
-* comparisons with analytical or published results;
-* MPI scaling measurements.
+They are mounted here as a submodule. A recursive clone brings them in; an
+existing clone picks them up with:
 
-Example Markdown:
-
-```markdown
-![Plasma density distribution](docs/images/plasma-density.png)
-
-*Example plasma-density distribution produced by OpenPIC.*
+```text
+git submodule update --init --recursive
 ```
+
+The cases then sit under `sim/tasks/examples/` and run the same way as a
+verification case — from the case directory:
+
+```bat
+cd sim\tasks\examples\01_BASELINE\MA2_D44_UNIF_COLD_LOWRES
+..\..\..\..\..\build\bin\Release\open-pic.exe main.lua
+```
+
+`MA2_D44_UNIF_COLD_LOWRES` is the one to start with: it is deliberately coarse
+and short. The rest are production-sized and take hours. See the
+[examples README](https://github.com/dozzes/openpic-examples#the-cases) for what
+each case varies.
 
 ## Repository Layout
 
@@ -469,6 +494,9 @@ sim/
                       (simulation core, callbacks, boundary conditions)
   tasks/
     04_VERIFICATION/  Verification and benchmark cases
+    MPI_Tests/        Cases used to check MPI runs against single-rank runs
+    examples/         Plasma-cloud expansion examples (submodule:
+                      github.com/dozzes/openpic-examples)
 docs/
   OpenPIC_User_Guide.md
                       Complete user guide
@@ -490,6 +518,15 @@ tools/                Setup scripts and diagnostic utilities
 
 * [OpenPIC User Guide](docs/OpenPIC_User_Guide.md) — build instructions, Lua configuration, boundary conditions, MPI execution, diagnostics, testing, and troubleshooting
 * [Shared Lua Library Reference](sim/lib/README.md) — reusable Lua simulation components and APIs
+
+Two companion repositories sit alongside this one:
+
+* [openpic-examples](https://github.com/dozzes/openpic-examples) — the example
+  cases, mounted here as a submodule at `sim/tasks/examples`
+* [openpic-docs](https://github.com/dozzes/openpic-docs) — the research archive:
+  analysis notes, article drafts, and the reasoning behind published results.
+  It is a record of investigations rather than user documentation, and some of
+  its conclusions were later withdrawn
 
 ## Citation
 
