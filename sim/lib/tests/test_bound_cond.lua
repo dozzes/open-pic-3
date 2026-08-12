@@ -1,4 +1,4 @@
--- Unit test for sim/lib/bound_cond.lua's edge/corner boundary sync.
+-- Unit test for sim/lib/verification_bound_cond.lua's edge/corner boundary sync.
 --
 -- Uses a pure-Lua mock grid (no C++ engine, no real sim case) so it runs in
 -- milliseconds against the project's own vendored Lua interpreter:
@@ -16,7 +16,7 @@
 -- (i,j,k) into its value so a wrong source shows up as a wrong number.
 
 package.path = package.path .. ";../?.lua"
-local bound_cond = require("bound_cond")
+local bound_cond = require("verification_bound_cond")
 
 local function enc(i, j, k) return i * 10000 + j * 100 + k end
 

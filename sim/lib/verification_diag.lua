@@ -1,4 +1,5 @@
--- diag.lua -- Per-step diagnostics
+-- verification_diag.lua -- Per-step diagnostics for verification_common.lua-based
+-- cases (sim/tasks/04_VERIFICATION, 07_ZAKHAROV_COLLIMATED_FLOWS).
 --
 -- WHAT WE MEASURE
 -- ---------------
@@ -75,7 +76,7 @@ function P.on_step(t, st)
     -- ------------------------------------------------------------------
     if (t % st == 0) or (t == st) then
         -- utils.clear_cmd()  -- commented out: let user control terminal clearing
-        io.write("Step " .. t .. ": archiving diagnostic data...\n")
+        io.write("  step " .. t .. ": archiving diagnostic data...\n")
         utils.ensure_dir("./diag")
 
         -- Copy the planes through the cloud center into the diag/ folder.
@@ -108,9 +109,23 @@ function P.on_step(t, st)
 
         -- Pack all .dat files into a zip archive and remove the originals
         -- to avoid filling the disk with thousands of files.
-        local archive = string.format("7z a -tzip -mx1 -mmt16 %d.zip *.dat", t)
-        local ok = os.execute(archive)
-        if ok then os.execute(utils.RM .. " *.dat") end
+        local archive_name = string.format("%d.zip", t)
+        local archive = string.format("7z a -tzip -mx1 -mmt16 %s *.dat", archive_name)
+        local ok, _, exit_code = os.execute(archive)
+        local archive_command_succeeded =
+            (ok == true and (exit_code == nil or exit_code == 0)) or ok == 0
+
+        -- Lua 5.1 on Windows may return a non-zero numeric exit code from
+        -- os.execute(); every number is truthy in Lua, so testing the return
+        -- value alone can delete the diagnostics after a failed 7z call.
+        -- Remove the raw files only after the archive is verifiably present.
+        local probe = archive_command_succeeded and io.open(archive_name, "rb") or nil
+        if probe ~= nil then
+            probe:close()
+            os.execute(utils.RM .. " *.dat")
+        else
+            print("WARNING: diagnostics archive was not created; keeping *.dat files")
+        end
     end
 end
 

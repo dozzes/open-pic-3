@@ -1,6 +1,8 @@
 --[[
-NAME: bound_cond
-NOTES: Boundary conditions optimized for Staggered C-Grid topology.
+NAME: verification_bound_cond
+NOTES: Boundary conditions optimized for Staggered C-Grid topology, for
+verification_common.lua-based cases (sim/tasks/04_VERIFICATION,
+07_ZAKHAROV_COLLIMATED_FLOWS).
 ]]
 
 local P = {}

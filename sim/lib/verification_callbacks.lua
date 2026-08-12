@@ -1,7 +1,14 @@
--- callbacks.lua -- Engine callback functions
+-- verification_callbacks.lua -- Engine callback functions for
+-- verification_common.lua-based cases (sim/tasks/04_VERIFICATION,
+-- 07_ZAKHAROV_COLLIMATED_FLOWS).
 --
 -- The C++ engine calls these global Lua functions at specific points in the
 -- simulation loop.  They are the main extension points for custom physics.
+--
+-- Simpler than groups/callbacks.lua by design: these tasks have exactly one
+-- background-flow group named "backgr" (verification_common.lua's uniform
+-- box, no spherical cloud), so this module addresses it by that fixed name
+-- instead of dispatching by role over an arbitrary state.groups[] list.
 --
 -- CALLBACK ORDER PER STEP
 -- -----------------------
@@ -52,9 +59,19 @@ local function add_inflow_plane_x(x)
     local vx = backgr_vx or 0.0
     local vy = backgr_vy or 0.0
     local vz = backgr_vz or 0.0
-    for y = ey, (length_y - ey), backgr_part_dist do
-    for z = ez, (length_z - ez), backgr_part_dist do
-        pic_particles:add(backgr_group_id, x, y, z, vx, vy, vz, backgr_ni)
+    -- The live region is [h, length - h): check_particle.cpp keeps one cell of
+    -- absorbing layer at EACH face. The site count is worked out rather than
+    -- left to a numeric `for`, whose limit is inclusive and so would put the
+    -- last plane of sites on the first dead coordinate, where the engine
+    -- deletes it on the step it appears.
+    local sites_y = math.ceil((length_y - h - ey) / backgr_part_dist)
+    local sites_z = math.ceil((length_z - h - ez) / backgr_part_dist)
+    for jy = 0, sites_y - 1 do
+    for jz = 0, sites_z - 1 do
+        pic_particles:add(backgr_group_id, x,
+                          ey + jy * backgr_part_dist,
+                          ez + jz * backgr_part_dist,
+                          vx, vy, vz, backgr_ni)
     end
     end
 end
@@ -125,7 +142,7 @@ function on_iteration_end()
 
     -- Run diagnostics on save steps and on the final step.
     if (t == 1) or (t % st == 0) or (t == st) then
-        require("diag").on_step(t, st)
+        require("verification_diag").on_step(t, st)
     end
 end
 
@@ -148,12 +165,12 @@ end
 
 function on_set_boundary_NP()
     trace_callback("on_set_boundary_NP")
-    require("bound_cond").nonperturbed_flow_NP(pic_grid)
+    require("verification_bound_cond").nonperturbed_flow_NP(pic_grid)
 end
 
 function on_set_boundary_group_NP(grid, group_name)
     trace_callback("on_set_boundary_group_NP")
-    local bc    = require("bound_cond")
+    local bc    = require("verification_bound_cond")
     local group = pic_particle_groups:get_group(group_name)
     if group.boundary_kind == BoundaryKind.FlowBackground then
         bc.nonperturbed_flow_NP(grid)
@@ -164,12 +181,12 @@ end
 
 function on_set_boundary_UP()
     trace_callback("on_set_boundary_UP")
-    require("bound_cond").nonperturbed_flow_UP(pic_grid)
+    require("verification_bound_cond").nonperturbed_flow_UP(pic_grid)
 end
 
 function on_set_boundary_group_UP(grid, group_name)
     trace_callback("on_set_boundary_group_UP")
-    local bc    = require("bound_cond")
+    local bc    = require("verification_bound_cond")
     local group = pic_particle_groups:get_group(group_name)
     if group.boundary_kind == BoundaryKind.FlowBackground then
         bc.nonperturbed_flow_UP(grid)
@@ -180,25 +197,25 @@ end
 
 function on_set_boundary_UE()
     trace_callback("on_set_boundary_UE")
-    require("bound_cond").nonperturbed_UE(pic_grid)
+    require("verification_bound_cond").nonperturbed_UE(pic_grid)
 end
 
 function on_set_boundary_Te()
     trace_callback("on_set_boundary_Te")
-    require("bound_cond").nonperturbed_Te(pic_grid)
+    require("verification_bound_cond").nonperturbed_Te(pic_grid)
 end
 
 function on_set_boundary_eta()
     trace_callback("on_set_boundary_eta")
-    require("bound_cond").nonperturbed_eta(pic_grid)
+    require("verification_bound_cond").nonperturbed_eta(pic_grid)
 end
 
 function on_set_boundary_EF()
     trace_callback("on_set_boundary_EF")
-    require("bound_cond").nonperturbed_EF(pic_grid)
+    require("verification_bound_cond").nonperturbed_EF(pic_grid)
 end
 
 function on_set_boundary_MF()
     trace_callback("on_set_boundary_MF")
-    require("bound_cond").nonperturbed_MF(pic_grid)
+    require("verification_bound_cond").nonperturbed_MF(pic_grid)
 end
