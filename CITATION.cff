@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use OpenPIC in published research, please cite the relevant OpenPIC publication or software release."
+title: "OpenPIC: A 3D Hybrid Particle-in-Cell Plasma Simulation Framework"
+type: software
+authors:
+  - family-names: Osipyan
+    given-names: David
+repository-code: "https://github.com/dozzes/open-pic-3"
+license: BSD-3-Clause
+references:
+  - type: conference-paper
+    title: "3D modeling of the plasma expansion in a dipole magnetic field"
+    year: 2011
+    month: 8
+    conference:
+      name: "XXX International Conference on Phenomena in Ionized Gases (ICPIG 2011)"
+      location: "Belfast, Northern Ireland, UK"

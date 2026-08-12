@@ -3,6 +3,13 @@
 /build-tests
 /.claude
 
+# Generated from the Markdown sources; regenerate rather than commit.
+README.pdf
+docs/*.pdf
+
+# Local scratch notes
+work_log.txt
+
 # Simulation outputs -- never commit these
 *.zip
 *.dat
