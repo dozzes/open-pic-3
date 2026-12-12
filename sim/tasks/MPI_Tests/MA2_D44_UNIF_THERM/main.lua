@@ -13,7 +13,6 @@ state.magnetic_field = { B0 = { x = 0.0, y = 0.0, z = 100.0 } }
 state.magnetic_field_alg = MagneticFieldAlg.FDTD
 state.electrons = "thermal"
 state.h_over_RL = 0.1
-state.pstd_quick_test_steps = nil
 
 state.groups = {
     {
@@ -56,8 +55,10 @@ physics.derive_scales(state)
 
 state.braking_times = 0.8
 
-require("sim_core").run(state)
-pic_parameters.electron_thermal_conductivity = 0.0
+-- Same closure as the production twin: zero electron heat transport.
+state.electron_thermal_diffusivity = 0.0
 
-pic_parameters.time_steps = math.min(pic_parameters.time_steps, 2)
-pic_parameters.save_time_steps = 1
+state.max_time_steps = 2
+state.save_time_steps = 1
+
+require("sim_core").run(state)

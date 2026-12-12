@@ -3,6 +3,7 @@
 #include "io/io_utilities.h"
 #include "grid/grid.h"
 #include "config/config.h"
+#include "core/electron_model.h" // near_density_floor: the cells this must not conduct into
 #include <vector>
 #include <algorithm>
 
@@ -104,16 +105,26 @@ class HeatSolver
         // whole run (zeroed in simulate()) and nothing else writes it. The chi
         // test below is not enough on its own -- the library sets chi = 0 for
         // this closure, but a case may state its own chi afterwards, and the
-        // sweep would then write Te = max(T_new, 1e-4) over the whole interior,
+        // sweep would then write the temperature floor over the whole interior,
         // contradicting the model and the line the run just logged.
-        if (Config::cold_electrons_enabled())
+        // Isothermal electrons have a uniform Te that nothing may change.
+        if (!Config::parameters().electron_energy_evolves())
             return;
 
-        double chi_base = Config::electron_thermal_conductivity();
+        double chi_base = Config::electron_thermal_diffusivity();
         if (chi_base <= 0.0)
             return;
 
-        const double dt    = Config::tau() / 3.0;
+        // The whole step, in each of the three sweeps. Splitting by direction is
+        // not splitting the step: the three backward-Euler sweeps form a
+        // first-order approximation to the full operator. Even commuting
+        // directional operators do not make their resolvent product an exact
+        // time advance; constant chi alone does not imply commutation at
+        // variable density. Handing each sweep a third of the step conducts heat at
+        // chi/3 along every axis -- which is what this line used to do, and what
+        // the five cases with a non-zero chi were actually computed with, while
+        // their logs recorded chi (docs/audits/Code_Audit_2026-09-05.md, 1.2).
+        const double dt    = Config::tau();
         const double h     = grid.step();
         const double coeff = (chi_base * dt) / (h * h);
 
@@ -128,6 +139,19 @@ class HeatSolver
         std::vector<double> chi_snap((size_t)nx * ny * nz);
         std::vector<double> capacity_snap((size_t)nx * ny * nz);
         const double        dens_cutoff = Config::dens_cutoff();
+
+        // With a reference temperature declared, the electron closure holds the
+        // cells at the density floor and their face-neighbours at that value for
+        // the whole step. Conduction has to respect the hold rather than work
+        // against it: heat it moves into such a cell is thrown away when the
+        // temperature is restored, and heat it draws out of one is created from
+        // nothing, since the hold refills the cell at no cost. That second
+        // direction is a standing source, not a rounding error -- the held shell
+        // wraps every cavity, and a temperature difference across it drives a
+        // flux for as long as the run lasts. The model document states this
+        // exclusion (docs/model/OpenPIC_Model_and_Algorithm.md:249); the code did not
+        // (docs/audits/Code_Audit_2026-09-05.md, 1.2).
+        const bool hold_near_floor = Config::parameters().hold_rarefied_temperature();
 #pragma omp parallel for collapse(3) schedule(static)
         for (int ix = 0; ix < nx; ++ix) {
             for (int iy = 0; iy < ny; ++iy) {
@@ -138,8 +162,11 @@ class HeatSolver
                     // against the floor, is the only test that answers: the
                     // floor is assigned, so a floored cell compares equal to it,
                     // not below it, and heat used to diffuse into vacuum anyway.
+                    const bool no_flux = hold_near_floor
+                                             ? near_density_floor(grid, (index_t)ix, (index_t)iy, (index_t)iz)
+                                             : c.floored();
                     const size_t idx = (ix * ny + iy) * nz + iz;
-                    chi_snap[idx] = c.floored() ? 0.0 : c.NP;
+                    chi_snap[idx] = no_flux ? 0.0 : c.NP;
                     capacity_snap[idx] = std::max(c.NP, dens_cutoff);
                 }
             }
@@ -247,7 +274,7 @@ class HeatSolver
                             iy = j;
                             iz = k;
                         }
-                        grid(ix, iy, iz).Te = std::max(T_new[k], 1e-4);
+                        grid(ix, iy, iz).Te = std::max(T_new[k], min_electron_temperature);
                     }
                 }
             }

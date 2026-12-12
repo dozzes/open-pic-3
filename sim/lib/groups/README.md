@@ -20,6 +20,13 @@ either uses this pipeline, or (for `sim/tasks/04_VERIFICATION`, which builds
 its own box directly) the smaller module set kept in `sim/lib/` — see
 `sim/lib/README.md`.
 
+Every engine setting flows through `state`. `sim_core.run(state)` forwards
+the schema's fields to the engine, rejects `state` fields written after
+`derive_scales()` that the schema does not know, and locks `pic_parameters`
+against direct writes once it returns — so `lua_params.txt` states the
+configuration that actually ran, with no side channel for a case to differ
+from its own log.
+
 ## Contract: `state.groups[]`
 
 A group is described on two levels. The top level says **what** the population
@@ -84,6 +91,13 @@ between two ways of filling the *same* sphere with macroparticles (a cubic
 lattice or concentric shells), and `jitter_dist` is literally half of
 `macro_dist`.
 
+Both ways of filling draw random numbers -- the lattice when a case asks for
+jitter, the shells for the azimuth of every shell, which is on unless the case
+sets `shell_random_phase_enabled = false`. Those draws are seeded from
+`random_seed`, which a case may state and which otherwise takes the engine's
+default, so the same deck lays out the same particles on every run and on every
+rank count. Nothing else in a run is random.
+
 Exactly one `role="background"` group is required; any number of
 `role="beam"` groups is supported, **including none**. A case with no beam is a
 case driven entirely from its boundary — a wind blowing through the box, past
@@ -96,8 +110,186 @@ needed, rather than being replaced by a default that would mean nothing.
 
 Top-level scenario fields (`magnetic_field_alg`, `electrons`, the grid step,
 ...) live alongside them. See `sim/lib/groups/state_schema.lua` for the full field list
-and defaults, and the design plan (referenced from project memory
-`sim-lib-groups-design`) for the underlying rationale.
+and defaults.
+
+### What a field left out means
+
+A schema entry states in which of three ways a deck may omit the field, and the
+difference matters when one reads a case and asks what it actually ran:
+
+- `required = true` — the deck must state it. Leaving it out warns by name and
+  fills in nothing.
+- `default = <value>` — validation writes that value into `state` before the
+  run, so it is the value the parameter log and the applicability report carry.
+- `default = nil` — validation writes nothing, `groups/sim_core.lua` forwards
+  only the fields the deck declared, and the number in force is the engine's
+  own from `src/config/config.h`.
+
+For the optional engine settings, that last case splits in two. Everything that
+switches a mechanism ON is off in the engine — `resistivity`,
+`hyper_resistivity`, `kappa_friction`, `Spitzer_Te_ref` and
+`curl_grid_filter_strength` are zero, `kappa_vacuum_gate`,
+`isotropic_curl_enabled`, `ohm_face_B_isotropic_enabled` and `use_filtering` are
+false — so a deck that says nothing about hyper-resistivity performs no such
+filtering at all, and the decks that do want it size it themselves as
+`d4 * 4*pi*h^4 / (c^2*tau)` with `d4 = 0.01`. Everything that only shapes a
+mechanism already running carries a working value instead: the Spitzer floor and
+ceiling multipliers (1e-3 and 2.5), the isotropic-curl weight (1/24), one curl
+filter pass, `random_seed = 42`, and particle diagnostics on.
+
+### Which settings may stand together
+
+A field is legal on its own and can still be meaningless beside the one above
+it. The engine decides that in one place — `Parameters::is_valid()` in
+`src/config/config.cpp` — and it answers in three ways.
+
+**Refused, the run does not start.** A negative resistivity, hyper-resistivity,
+electron heat diffusivity, friction or reference temperature — zero is how each
+is switched off, and below zero the term runs reversed rather than absent. The
+friction without the field scale it is measured against, since the closure is
+the product of the two (a deck never writes that scale itself: `sim_core.lua`
+sends the ambient field, and refuses a friction in a case with no ambient
+field). The two curl modifications together, `isotropic_curl_enabled` and
+`curl_grid_filter_strength`, which are different operators and are not composed.
+`isotropic_curl_enabled` with the spectral solver, which has no stencil to
+reshape. A `curl_grid_filter_strength` outside `[0, 1]`, where the grid-scale
+response changes sign instead of shrinking. A positive strength with no passes,
+and the mirror case — `curl_grid_filter_sites` or `curl_grid_filter_compensated`
+while the filter itself is off.
+
+**Warned and ignored, the run starts and the setting does nothing.**
+`isotropic_curl_weight` with its switch off, and `curl_grid_filter_passes` with
+the strength at zero: a scan over either would compute one point under several
+names. The Spitzer floor and ceiling multipliers with cold electrons, or with
+the kappa friction on — in both modes the eta(Te) law is not evaluated, so
+multiples of the declared resistivity bound nothing. `Spitzer_Te_smooth_passes`
+in those same two modes, for the same reason. `kappa_vacuum_gate` with the
+friction off, where the gate withholds a closure that is not running.
+
+**Coupled and worth reading twice**, because here a case is misread most easily.
+The kappa friction *replaces* the eta(Te) law rather than joining it: eta
+follows the local density, with no temperature feedback and no clamp but the
+stability wall. `eta_constant` is the switch for that law, and `sim_core.lua`
+implements it by sending a zero reference temperature — which is why the
+reference temperature is not a field of this schema and cannot be stated twice.
+The floor is applied *before* the ceiling, so a floor at or above the ceiling
+leaves every cell at the ceiling: eta comes out uniform and the run measures a
+constant resistivity, whatever the case is named. The ceiling itself is the
+smaller of the declared multiple and the stability wall, and that wall is
+written against the *field* step — so a raised multiple can change nothing while
+`field_substeps` moves the wall without any resistivity setting being touched. A
+positive reference temperature also pins the electron temperature in cells at
+the density floor, and switching the law off removes that pin as well.
+
+Each of the three groups now announces itself at startup: the refusals stop the
+run, the ignored settings print a warning naming what was ignored and why, and
+the couplings print a warning where they change the eta a case resolves to. The
+`Resistivity, as the run resolves it` block of the configuration dump states the
+outcome — uniform or adaptive, and at which value — before the first step.
+
+For the ordinary Ohm solver, `hyper_resistivity` damps B once per ion step
+after the corrector, outside the curls, so it combines with either curl
+modification and with either field solver, and its stability limit is written
+against the ion step rather than the field substep.
+
+### Experimental Q4 operators and synchronized energy budget
+
+The schema also accepts the following fields; none is enabled implicitly:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `ohm_law` | `OhmLaw.Standard` | Which spatial form of Ohm's law the run uses: `OhmLaw.Standard`, `OhmLaw.AdjointA2` or `OhmLaw.Pair` |
+| `save_energy_budget` | `false` | Write the native particle/field work ledger and synchronized energy states |
+| `save_observer_turns` | `false` | Also write the flow background deposited turned by 22.5, 45 and 67.5 degrees about the first beam axis, under `./observer_turns`, for the observer-split analysis of the development repository |
+| `ohm_face_B_isotropic_enabled` | `false` | Isotropic transverse pass over the magnetic field the motional term reads at a face; refused by both non-standard laws |
+
+A case states its operator by naming one of the three laws, and no combination
+of settings can ask for an operator that does not exist. `OhmLaw.Standard` is
+the production motional term and the only validated one; `OhmLaw.AdjointA2` is
+the edge-adjoint operator; `OhmLaw.Pair` is the face-pair midpoint operator.
+Since 2026-09-28 both replace only the motional term: electron pressure, the
+resistive term and its Joule heating are Standard's, the current is taken with
+the curl the case chose, and the one setting they refuse is
+`ohm_face_B_isotropic_enabled`, which smooths a face average they do not take.
+Naming `OhmLaw.Pair` in one place also settles every dependency it has, so a
+case author no longer has to remember which further switches it needs. That
+convenience is a property of the interface and not a statement about the
+method: both non-standard laws remain under investigation, and neither
+becomes a default before the spatial convergence says which one a refined
+grid agrees with.
+
+The curl and the grid filter are settings of their own, asked for separately so
+that each can be varied without disturbing the law or each other:
+`isotropic_curl_enabled` with `isotropic_curl_weight` for the curl, and
+`curl_grid_filter_strength`, `curl_grid_filter_sites`, `curl_grid_filter_passes`
+and `curl_grid_filter_compensated` for the filter's strength, the curls it is
+in force for, and its number of passes.
+
+Three further branches are retained with their numerical controls for
+reproducibility. They remain experimental. The first two are variants of
+`OhmLaw.AdjointA2`, which they therefore
+require and which they cannot both have at once; the third is a competing
+remedy to the laws rather than a variant of one, so it runs only under
+`OhmLaw.Standard`:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `ohm_experimental_interpolation_order` | `2` | Interpolation order: `2` or `4` for the existing paired laws; `4` requires `OhmLaw.AdjointA2` or `OhmLaw.Pair` (experimental fourth-order shared midpoint reconstruction). Order `10` is reserved for `ohm_experimental_compatible_curl=true` with `OhmLaw.Pair` and periodic axes `7`. |
+| `ohm_experimental_density_split` | `false` | Symmetric density splitting; requires `OhmLaw.AdjointA2` and interpolation order `2` |
+| `ohm_experimental_spectral_correction` | `false` | Experimental complete-current congruence `Q* Pair4 Q`; requires Pair/order 4, ordinary FDTD Yee curls and disabled curl/face-B filters. Spatial validation only; not a validated cavity setup. |
+| `ohm_spectral_periodic_axes` | `0` | Periodic interior-tile bit mask (`x=1,y=2,z=4`); requires a spectral correction or compatible curl. HallQ zero-pads unselected axes; Compatible10 requires all axes (`7`). Boundary callbacks must agree with the declared periodic axes. |
+| `ohm_experimental_compatible_curl` | `false` | Experimental `C=P_Y C10`, Ampere `C*=C10* P_Y`, and Pair/order10. Requires all-live periodic axes `7`, cold electrons, zero dissipation, no filters/Q correction, legacy energy ledger disabled. Open boundaries and held masks are rejected. |
+
+The HallQ congruence was rejected by a radial accuracy audit. Its option
+remains experimental and disabled; exact uniform frequency did not ensure
+radial accuracy.
+
+`ohm_law = OhmLaw.Pair` with `ohm_experimental_interpolation_order = 4`
+selects the experimental Pair4 transfer. It uses 16 source faces per component
+pair with tensor weights `[-1, 9, 9, -1]/16` and reconstructs both native B
+and cell density at their common midpoint. The fourth-order consistency
+applies to this transfer on smooth positive data with a complete cubic
+stencil; ordinary Yee curls still contribute second-order errors to the full
+spatial chain. Missing cubic support or nonpositive reconstructed density
+selects shared bilinear B and density for that pair, preserving the spatial
+skew identity while losing the fourth-order consistency claim there.
+Pair with order `2` retains the original midpoint transfer.
+
+A deck written before `ohm_law` existed states `ohm_edge_adjoint_enabled`,
+`ohm_pair_midpoint_enabled`, `ohm_edge_interpolation_order` and
+`ohm_edge_density_split_enabled`. Those names are gone from the schema, and a
+deck that uses them is translated into the one law they describe rather than
+refused, so older runs stay reproducible from their own decks;
+the translation is printed as a note. Each explicitly stated old flag must agree
+with an explicitly selected new law, including a flag set to `false`. Without
+the new law, omitted old flags retain their former `false` defaults; a lone
+`ohm_pair_midpoint_enabled=true` therefore still requires the old adjoint flag.
+A contradiction is refused by name. The law a run actually used is written to
+`lua_params.txt` as `ohm_law`, beside the four older line names those analysis
+programs still parse.
+
+The operators and the ledger currently require serial execution, cold
+electrons, Boris, zero resistivity, kappa friction, hyper-resistivity and
+electron thermal diffusivity, ordinary unfiltered FDTD, and
+`MidpointPredictorCorrector`. `OhmLaw.AdjointA2` and `OhmLaw.Pair` also require
+`ohm_face_B_isotropic_enabled = false`. The Lua schema rejects inconsistent
+operator switches; the native checks in `ohm_edge_adjoint.cpp` and
+`particle_energy_budget.cpp` enforce the complete solver restrictions. These restrictions
+are not relaxed by the new `W_hyper_delta` counter.
+
+For the Q4 energy criterion, the reference is each run's actual startup
+`K_i + W_B,interior`, recorded by the native budget. The maximum absolute
+relative drift over **all synchronized rows** must not exceed 3%: every step
+in runs with the time-centred ion push field, every half-step in older ones.
+`W_ref`, used for the ordinary Lua energy columns, is a different
+normalization. Numerical work and hyper-corrector changes are not subtracted
+to make a run pass this criterion.
+
+Q4 is measured only on the wall of the background-ion cavity, and not during
+the run: `groups/diag.lua` only saves the z slice through the cloud centre, and
+the wall is traced from those slices after the run by the measurement tools of
+the development repository.
+
 
 ## Which beams there can be
 
@@ -175,13 +367,15 @@ state.electrons = "thermal"   -- a 1 eV fluid with Spitzer resistivity and the
 
 A run always has electrons and always needs a closure for them, so this is a
 choice *of* a model rather than the switching on of a feature. Whether the
-thermal knobs (`electron_thermal_conductivity`, `Spitzer_*`, `hyper_resistivity`,
+thermal knobs (`electron_thermal_diffusivity`, `Spitzer_*`, `hyper_resistivity`,
 `kappa_*`) mean anything at all follows from this one word.
 
 ## The density floor
 
 The smallest density a cell is allowed to hold, stated as a fraction of the
-background density so that it says the same thing whatever the case's density is:
+background charge density — what the grid actually holds, since deposition
+weights every ion by its charge number — so that it says the same thing whatever
+the case's density is:
 
 ```lua
 state.density_floor = 0.3     -- the default, and what every completed series ran at
@@ -201,6 +395,24 @@ limit as it falls; raising it is bounded by shot noise, since a background cell
 that fluctuates below the floor fractures — applicability check 5 weighs
 `3*sigma` against `1 - density_floor` and warns when they meet. Changing it at
 all makes a run incomparable with the series that used the default.
+
+Which rule turns that fraction into a floor is a second field:
+
+```lua
+state.density_floor_rule = "local_cfl"   -- default "min_density"
+```
+
+`"min_density"` floors every cell at the one number above. `"local_cfl"` has
+the engine work a floor out per cell from the field that cell holds --
+`1.5*B^2*(tau_field/2)^2/(4*pi*h^2*m_i)`, the Alfven Courant condition written
+as a density -- so the floor rises with a compressing field instead of being
+overtaken by it, which is the failure the `B/B0 at density floor` line of the
+applicability block counts down to. It rearranges the Alfven condition and not
+the whistler one, so on a mesh that resolves `c/w_pi` the faster branch is
+still answered for by `field_substeps`. The fraction is stated under either
+rule, because the resistivity, the heat solver and the kappa gate go on
+dividing by `dens_cutoff` whichever rule sets the floor. Every completed series
+used the default.
 
 ## How long the run lasts
 
@@ -227,6 +439,12 @@ state.duration = 50.0 / background.Wci
 A case with no beam has no braking time at all and states seconds necessarily.
 Its natural clock is the crossing of the box by the flow, `length_x / v`, since
 that is the time after which the box holds none of the plasma it started with.
+
+`state.max_time_steps` caps the step count at a number: the run computes
+`min(duration/tau, max_time_steps)` steps. It is not a statement of physics —
+the box is still sized by the stated duration — and exists for harness and
+smoke runs; a physics case leaves it unset. (`OPENPIC_MAX_STEPS` states the
+same cap from the environment, without touching the deck.)
 
 **The box follows and is not stated.** The plasma that reaches furthest starts
 at the edge of a beam and never slows down, so the smallest box the stated
@@ -356,9 +574,10 @@ answer.
 The volume form is for a case whose result is a shape rather than a plane
 through one — a body in a flow, anything to be animated in 3D. It gives one file
 per group per save step (`<group>_xyz_grd_<step>.dat`), which is what
-`tools/export_volume_tecplot.py` turns into a Tecplot 360 transient zone
+the Tecplot converter of the development repository
+(`tools/export_volume_tecplot.py`) turns into a Tecplot 360 transient zone
 sequence. A volume snapshot is hundreds of megabytes that only Tecplot reads, so
-these steps are packed into `<step>.zip` — that archive is the one thing
+these steps are packed into `<step>.7z` — that archive is the one thing
 `"volume"` changes about the save step.
 
 Any other output name a case states — a misspelling, or a setting this library
@@ -374,11 +593,22 @@ completion and produces no front.
 | `physics.lua` | `derive_scales()`: background group defines `V_A0`/`h`/CFL scales, each beam gets its own `RL`/`Rb`/`Rg`/`Tt`/`Delta`, case `Tt` = min over beams (absent with no beam). `build_domain()`: grid, group centers, box center and background particle count, from the box the case stated in between; publishes `state.W_ref`, the energy the diagnostics normalize by — the beams' total `W0`, or with no beam the kinetic energy of one box volume of the incoming flow |
 | `init_particles.lua` | `(config.geometry, macro_packing) -> placement_fn` dispatch table (`ellipsoid/lattice`, `ellipsoid/shells`, `cone/lattice`, `uniform_lattice/lattice`); each placement reads `config.motion` itself through a `velocity_at` of its own; the 8-octant mirroring every variant uses to build its lattice fast is an implementation detail, neither a geometry nor a packing; owns the region volume/count/membership helpers, so the volume the density is divided by, the macroparticles reserved, the points placed and the holes the background leaves cannot disagree; owns the geometry counting functions `sim/lib/parts_count.lua` provides for the older `verification_common.lua` consumer instead |
 | `init_field.lua` | dipole/planet shapes center on the first beam, or on the box center when there is none; Te fill asks `init_particles.point_in_region` about every beam |
-| `diag.lua` | energy normalization = `state.W_ref`; moves the slices `state.grid_output` named into `./diag`, and packs the step into `<step>.zip` only when the case asked for the volume; the front diagnostics in `tools/` run only when there is a beam for them to measure |
+| `diag.lua` | energy normalization = `state.W_ref`; moves the slices `state.grid_output` named into `./diag`, and packs the step into `<step>.7z` only when the case asked for the volume; the front diagnostics in `tools/` run only when there is a beam for them to measure |
 | `callbacks.lua` / `bound_cond.lua` | inflow/boundary conditions read the background group found by role, not by name |
 | `applicability.lua` | shot-noise check loops over every group |
 | `params_log.lua` | loops over `state.groups` instead of printing a fixed cloud/backgr pair |
 | `sim_core.lua` | orchestrator: grid build, callbacks, params log, particle placement, field init, in that order (the scale derivation happens earlier, in the case's own `derive_scales()` call) |
+
+The groups energy log appends `W_hyper_delta`: the signed cumulative change
+of magnetic energy caused by the separate hyper-resistive corrector, divided
+by `state.W_ref`. Negative values mean removal and positive values mean
+injection. The native counter `pic_parameters.hyper_magnetic_energy_change`
+is read-only, resets for every simulation, and measures the finite before/after
+change over raw grid nodes; subsequent boundary copies are outside its scope.
+It is not electron heat or a positive loss integral. Its field time is the
+full step; particle velocities in `energy_kin.txt` stand there too in runs
+with the time-centred ion push field and half a step earlier in older runs.
+This extra channel alone does not establish a closed total-energy balance.
 
 `cgs.lua`, `em_field.lua`, `print_mpi.lua`, `utils.lua` are **not**
 duplicated — a case using this core puts `groups/` first on `package.path`
@@ -392,10 +622,15 @@ require("sim_core").run(state)
 
 ## Verification
 
-Two cases, both hand/Python cross-checked outside the engine; running either
-through the actual engine (`opic main_groups.lua`) is left to the user per the
-"no self-build" rule. Both live in the development repository — the paths below
-are given for provenance, not as directories of this release.
+Two cases, both hand/Python cross-checked outside the engine. Both live in
+the development repository — the paths below are given for provenance, not as
+directories of this release.
+
+The two decks below are named `main_groups.lua` because that is what they were
+called while both pipelines had to coexist in one directory. The migration is
+over: each is now that case's `main.lua`, and the transitional file is gone.
+The reference dumps they were diffed against (`lua_params_NEW.txt`,
+`lua_params_new_reference.txt`, `lua_params_groups.txt`) are still in place.
 
 1. `09_DENSE_CLOUD/MA5_D2_UNIF_COLD_H0P2D_SHORT/main_groups.lua`
    expresses that already-validated 2-group case (cloud=beam,
@@ -429,8 +664,7 @@ are given for provenance, not as directories of this release.
    octants at all, so there are no mirrored copies to disagree. Both the
    counter and the placer now walk `P.axis_lattice`'s ranges and decide
    exclusion on the lattice point, and `place_if_free` is gone. The
-   particle count for every case changed with that fix; see the WORK_LOG
-   entry of that date. Later the same day the lattice moved another half
+   particle count for every case changed with that fix. Later the same day the lattice moved another half
    spacing, so that no site stands on the wall the engine deletes at; that
    move leaves the site count untouched but shifts which sites a beam's
    exclusion sphere swallows, so a beam case's count can still differ by a

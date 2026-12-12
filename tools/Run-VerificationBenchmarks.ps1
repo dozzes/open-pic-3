@@ -161,15 +161,7 @@ foreach ($caseSpec in $allCases) {
     # Production diagnostics archive and remove *.dat files after every save
     # step. The metric reader needs the whole-grid dump, so restore only that
     # compact verification input from the generated archives before measuring.
-    $sevenZip = Join-Path $RepoRoot "7z.exe"
-    if (Test-Path -LiteralPath $sevenZip) {
-        Get-ChildItem -LiteralPath $runDir -Filter "*.zip" -File | ForEach-Object {
-            & $sevenZip e -y ("-o{0}" -f $runDir) $_.FullName "all_xyz_grd_*.dat" | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                throw "Failed to extract whole-grid diagnostics from $($_.FullName)"
-            }
-        }
-    }
+    Expand-OpenPicGridDumps -RunDir $runDir -RepoRoot $RepoRoot
 
     # In-process invocation: a nested powershell.exe returns pretty-printed
     # JSON as an array of lines, which ConvertFrom-Json cannot parse in 5.1.

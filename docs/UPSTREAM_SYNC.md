@@ -9,15 +9,19 @@ changes are not merged — they are ported path by path and verified by tree has
 | | |
 |---|---|
 | Upstream | `https://github.com/dozzes/open-pic-2.git` |
-| Synced to | `46ecb1f` (2026-08-12) |
-| `src/` | byte-identical to upstream **before** the GCC 15 commit below |
-| `tests/` | byte-identical to upstream |
-| `sim/lib/groups/*.lua` | byte-identical to upstream |
+| Synced to | `open-pic-2` `main` as of 2026-12-11 (the commit `engine: isothermal electron model, GCC 15 portability fixes`) |
+| `src/` | byte-identical to upstream; the GCC 15 fixes are now upstream, so no patch step |
+| `tests/openpic_tests.cpp`, `tests/fixtures/` | byte-identical to upstream; upstream's research test targets are not carried |
+| `sim/lib/groups/*.lua`, flat `sim/lib/*.lua` | byte-identical to upstream |
 | `sim/tasks/04_VERIFICATION/` | byte-identical to upstream |
+| `sim/tasks/MPI_Tests/*/main.lua` | upstream case body under this repository's header comment |
 
-Commits ported in this pass: `847d83a`, `96ede67` (engine), `d2e7b10`,
-`b2ac1f8`, `383cafb` (Lua core), and the `verification_common.lua` part of
-`0e5b34d`.
+The previous baseline was `46ecb1f` (2026-08-12). The 2026-12 pass took the
+whole upstream tree of the paths above rather than individual commits: the
+groups schema, the resistive and thermal closures, the paired Ohm operators,
+checkpoint/resume, the split of `sim_loop.cpp` into stage modules, and the new
+output naming. `sim/lib/tests/test_bound_cond.lua` was deleted upstream
+(`3806f848`) and is removed here as well.
 
 ## How to port the next batch
 
@@ -27,11 +31,11 @@ git fetch op2
 git switch -c sync/op2-<topic>
 
 # What actually changed in the paths this repository carries:
-git log --oneline 46ecb1f..op2/main -- src tests CMakeLists.txt
-git log --oneline 46ecb1f..op2/main -- sim/lib
+git log --oneline <baseline>..op2/main -- src tests CMakeLists.txt
+git log --oneline <baseline>..op2/main -- sim/lib
 
 # Guard: identical trees mean the upstream diff applies verbatim.
-git rev-parse HEAD:src 46ecb1f:src        # must print the same hash twice
+git rev-parse HEAD:src <baseline>:src     # must print the same hash twice
 
 git diff <sha>^ <sha> -- src tests | git apply
 ```
@@ -47,7 +51,7 @@ git rev-parse HEAD:src   # compare against: git rev-parse op2/main:src
 
 - **Research content.** Upstream's `sim/tasks/*` case families, its analysis
   scripts and its `docs/` tree stay in the development repository. This
-  repository carries the 19 regression cases (`04_VERIFICATION` ×14,
+  repository carries the 18 regression cases (`04_VERIFICATION` ×13,
   `MPI_Tests` ×5) and nothing else; example cases live in the
   `openpic-examples` submodule.
 - **Upstream's `.gitmodules`.** It has two gitlinks of its own. This repository
@@ -59,20 +63,18 @@ git rev-parse HEAD:src   # compare against: git rev-parse op2/main:src
 ## Deltas this repository owns
 
 Anything below is absent upstream and gets silently reverted by a wholesale
-copy. `3994922` already did exactly that to the GCC 15 fixes once.
+copy. `3994922` once did exactly that to the GCC 15 fixes; since 2026-12-11
+those fixes live upstream too.
 
 | File | Delta |
 |---|---|
-| `CMakeLists.txt` | `OPENPIC_PROFILE_PARTICLE_PHASES` option and its definition guard; MPI `OUTPUT_NAME "${PROJECT_NAME}_mpi"`; English comment where upstream's is Russian |
-| `src/lua/use_lua.h` | `result.template get<Ret>()` — GCC 15 rejects the untemplated form |
-| `src/particles/particles.h` | `#include <cstdint>` |
-| `src/mpi/mpi_runtime.cpp` | `[[maybe_unused]]` on `allreduce_density` and `abort` (unused when MPI is off) |
-| `src/lua/bind_to_lua.cpp` | the unused `check_sol_result` helper is deleted (`-Wunused-function`) |
+| `CMakeLists.txt` | generated from upstream: the research options (`OPENPIC_BUILD_PAIR2_*`, `OPENPIC_BUILD_MODEL_AUDIT_PROBE`, `OPENPIC_BUILD_Q4_OHM_REPLAY`) and their test targets removed; MPI `OUTPUT_NAME "${PROJECT_NAME}_mpi"`; English comments |
 | `3rdparty/lua-5.4.8/CMakeLists.txt`, `3rdparty/sol2-3.3.0/include/sol/optional_implementation.hpp` | GCC 15 fixes with no upstream counterpart — never overwrite |
-| `tools/Run-MpiTaskGridChecks.ps1` | points at `open-pic_mpi.exe`; overrides `state.braking_times` / `state.pstd_quick_test_steps` only — per-group settings live inside `state.groups[]` and are left to the case file |
-| `tools/Run-VerificationBenchmarks.ps1` | case manifest lists the 13 `04_VERIFICATION` cases this repository ships and copies each verbatim (no shortening) |
-| `sim/lib/README.md`, `sim/lib/groups/README.md` | upstream points them at case families and notes that exist only in the development repository |
-| `sim/tasks/MPI_Tests/` | five cases with no upstream counterpart; each is an upstream case shortened for serial-vs-MPI grid checks |
+| `tools/Run-MpiTaskGridChecks.ps1` | upstream script with the executable `build-mpi\bin\Release\open-pic_mpi.exe`; caps each copy through `state.max_time_steps` |
+| `tools/Run-VerificationBenchmarks.ps1` | case manifest lists the 13 `04_VERIFICATION` cases this repository ships and copies each verbatim (no shortening); unpacks archived grid dumps through `Expand-OpenPicGridDumps` |
+| `tools/lib/OpenPicTools.ps1` | upstream copy |
+| `sim/lib/README.md`, `sim/lib/groups/README.md` | upstream text without references to case families, notes and measurement scripts that exist only in the development repository |
+| `sim/tasks/MPI_Tests/` | five cases with no upstream directory counterpart; each is an upstream case shortened for serial-vs-MPI grid checks |
 | `README.md`, `docs/`, `CONTRIBUTING.md`, `CITATION.cff` | release documentation |
 
 ## Repository roles

@@ -10,6 +10,7 @@
 
 local P = {}
 local utils = require("utils")
+local ef    = require("em_field")
 
 function P.on_step(t, st, state)
     local h  = state.h
@@ -17,8 +18,6 @@ function P.on_step(t, st, state)
     local me = state.me
 
     local schema = require("state_schema")
-    local beams = schema.groups_by_role(state, "beam")
-    local primary_beam = beams[1]
 
     local W0_total = state.W_ref
 
@@ -36,17 +35,21 @@ function P.on_step(t, st, state)
     local wel = 0.0   -- electron kinetic energy (unnormalized)
     local wth = 0.0   -- electron thermal energy (unnormalized)
 
-    local body  = schema.field_body(state)
-    local body2 = body and body.R * body.R or 0.0
+    -- Which cells the body owns is decided by em_field.cell_is_in_body, the same
+    -- function em_field.planet_dipole_imf marked them absorptive with. The two
+    -- have to name the same set of cells: the sum below leaves out exactly what
+    -- the field initializer put inside the body, and a shell of cells the two
+    -- disagreed about would carry the strongest field in the box straight back
+    -- into W_mf. This used to be a second copy of the test written out here, and
+    -- it cut the sphere at the cell corner while the field cut it at the centre
+    -- (docs/audits/Code_Audit_2026-09-05.md, 3).
+    local body = schema.field_body(state)
 
     for kx = 0, (pic_grid:size_x() - 1) do
     for ky = 0, (pic_grid:size_y() - 1) do
     for kz = 0, (pic_grid:size_z() - 1) do
-        local inside = false
-        if body then
-            local dx, dy, dz = kx*h - body.x, ky*h - body.y, kz*h - body.z
-            inside = (dx*dx + dy*dy + dz*dz < body2)
-        end
+        local inside = body ~= nil
+                       and ef.cell_is_in_body(h, kx, ky, kz, body.x, body.y, body.z, body.R)
         if not inside then
             local cell = pic_grid:at(kx, ky, kz)
             local b    = cell.B:abs()    -- |B| at this cell
@@ -82,15 +85,64 @@ function P.on_step(t, st, state)
     -- column is good for is the size of the resistive sink, compared between
     -- cases at the same time on the same grid.
     local weta = pic_parameters.resistive_dissipation / W0_total
+    -- Actual signed B-energy change of the hyper corrector, not a heating
+    -- estimate: negative is removal, positive is injection. It covers all
+    -- raw grid nodes changed by that call, before any later B boundary copy;
+    -- unlike wmf it does not apply the geometric body exclusion above.
+    -- Do not add this signed delta as though it were a positive dissipated heat.
+    local whyper = pic_parameters.hyper_magnetic_energy_change / W0_total
 
-    print_mpi.print_root(proc_idx, "  W_mf = ", wmf, "  W_e = ", wel,
-                         "  W_the = ", wth, "  W_eta = ", weta, "\n")
+    -- The two energies the electron energy equation does not deliver, in the
+    -- same units as the columns beside them and, like W_eta, running totals.
+    --
+    -- W_floor is energy the temperature floor had to invent when a transport
+    -- substep landed a cell below it. It is a source out of nothing, so any
+    -- value but zero is a defect report: it says the substep count did not hold
+    -- the update's own factor positive, and the run above that point is not
+    -- trustworthy in Te. W_drop is resistive heat the field gave up and the
+    -- electrons never received, because it was owed to a cell held at the
+    -- reference temperature or to the outermost layer. That one is expected to
+    -- grow whenever a cavity is open -- it is the price of holding the shell --
+    -- and it is written down so the gap between the field's ledger and the
+    -- electrons' is a number rather than an inference.
+    local wfloor = pic_parameters.electron_energy_floor_input / W0_total
+    local wdrop  = pic_parameters.electron_heat_dropped / W0_total
 
-    -- Write one row to energy.txt (append mode).
-    local f   = io.open("energy.txt", "a")
+    -- These energy columns are written to energy.txt a few lines below and the file
+    -- is flushed on the same step, so a run in progress can be read from it at
+    -- any moment: a console copy of the whole row said nothing the file did not,
+    -- and repeated it on every save step for the length of the run.
+    --
+    -- One of them does have to be seen while the run is going, because it is
+    -- not a measurement but a defect report: energy the temperature floor
+    -- invented out of nothing. It says the substep count failed to hold the
+    -- update's own factor positive, and Te from that step on is not
+    -- trustworthy. Announced once, on the first step it stops being zero; its
+    -- size, then and afterwards, is in the file.
+    if wfloor > 0.0 and not P.floor_announced then
+        P.floor_announced = true
+        io.write(string.format(
+            "  WARNING: step %d: the electron temperature floor supplied energy"
+            .. " (W_floor = %.3g of W_ref); Te is not trustworthy from here on\n",
+            t, wfloor))
+    end
+
+    -- Step 1 starts a fresh diagnostic; later rows belong to that run.  Without
+    -- the truncation a rerun in the same case directory silently mixed histories
+    -- (and even schemas when W_eta was introduced).
+    local f   = io.open("energy.txt", (t == 1) and "w" or "a")
+    -- The row's own time, and it really is the whole step: this function runs
+    -- from on_iteration_end, past the corrector, so the field it just summed
+    -- stands at t*tau. The .dat files collected below stand there too in runs
+    -- made since the frame moved to the end of the step; older runs hold some
+    -- or all of the frame at (t-1/2)*tau under a name that says t
+    -- (sim/lib/README.md, Time integration). Nothing here has to correct for
+    -- that; a tool that puts a frame on a time axis does, and asks
+    -- dat_io.openpic_frame_time or dat_io.openpic_particle_time.
     local tnd = t * pic_parameters.tau / pic_parameters.T_scale  -- normalized time
-    if t == 1 then f:write("t\tW_mf\tW_e\tW_the\tW_eta\n") end
-    f:write(tnd, "\t", wmf, "\t", wel, "\t", wth, "\t", weta, "\n")
+    if t == 1 then f:write("t\tW_mf\tW_e\tW_the\tW_eta\tW_floor\tW_drop\tW_hyper_delta\n") end
+    f:write(tnd, "\t", wmf, "\t", wel, "\t", wth, "\t", weta,
+            "\t", wfloor, "\t", wdrop, "\t", whyper, "\n")
     f:flush()
 
     -- ------------------------------------------------------------------
@@ -99,8 +151,9 @@ function P.on_step(t, st, state)
     -- The slices go to ./diag, where every tool in tools/ looks for them. What
     -- happens to the rest depends on whether the case asked for the volume: a
     -- volume snapshot is hundreds of megabytes that only Tecplot reads, so it is
-    -- packed into <step>.zip, which is the form tools/export_volume_tecplot.py
-    -- reads. A case that asked for slices alone has no rest -- the engine wrote
+    -- packed into <step>.7z, which is the form tools/export_volume_tecplot.py
+    -- reads -- that reader still opens the <step>.zip earlier runs left behind.
+    -- A case that asked for slices alone has no rest -- the engine wrote
     -- those levels and no others -- so this is a move, and no archive is made.
     -- ------------------------------------------------------------------
     -- Exactly the rule the engine wrote by -- the multiples of st, and the last
@@ -111,14 +164,20 @@ function P.on_step(t, st, state)
         -- Announced for the volume case only. That one runs 7z over hundreds of
         -- megabytes and is the single place in a run where the progress bar
         -- stands still long enough to want explaining. Moving a handful of
-        -- slices into ./diag takes no time and needs no line of its own.
+        -- slices into ./diag takes no time and needs no note of its own.
         --
-        -- Indented like the engine's own in-run lines ("  particles [...]"), so
-        -- that everything printed while the progress bar is up reads as one list.
+        -- The announcement rides on the progress bar line itself and comes down
+        -- when the packing is done, so the scrollback never keeps a dangling
+        -- "archiving..." that reads as a stall; a run with no live bar gets an
+        -- ordinary log line instead (opic_progress_note decides which). Guarded
+        -- so the deck still runs under a binary that predates the binding.
         if written.volume then
-            io.write("  step " .. t .. ": archiving diagnostic data...\n")
+            if opic_progress_note then
+                opic_progress_note("step " .. t .. ": archiving diagnostic data")
+            else
+                io.write("  step " .. t .. ": archiving diagnostic data...\n")
+            end
         end
-        utils.ensure_dir("./diag")
 
         -- One pattern per direction the engine was actually told to write, at
         -- the level it was told to cut, and the leading * catches the total grid
@@ -132,50 +191,38 @@ function P.on_step(t, st, state)
                 kept[#kept + 1] = string.format("*_%s_%d_grd_*.dat", tag, written.node[tag])
             end
         end
-        for _, pattern in ipairs(kept) do utils.copy_pattern(pattern, "./diag") end
-
-        -- measure_square_mode.py measures the m=4 distortion of an expanding
-        -- front against the center it expanded from. With no beam there is no
-        -- expanding front and no such center, and without the z planes there
-        -- is no equatorial slice to measure it on.
-        local tools_dir = (primary_beam and written.z) and P.find_tools_dir() or nil
-        if tools_dir then
-            local width = #tostring(pic_parameters.time_steps)
-            local slice = string.format("./diag/all_z_%d_grd_%0" .. width .. "d.dat",
-                                        written.node.z, t)
-            -- Which crossing defines the front matters once the cloud interior
-            -- empties: "outermost" keeps the historical radius of every
-            -- completed series, "central" is the rule the VPIC sections are
-            -- measured with, and only that one makes the two codes comparable.
-            local crossing = state.front_crossing or "outermost"
-            -- The measurement itself goes into square_mode_live.csv; everything
-            -- the tool says on the way goes into a log beside it. os.execute
-            -- hands the child this run's own stdout, which console_write cannot
-            -- reach around, so anything it prints lands on top of the progress
-            -- bar. Truncated on the first collected step so that a log always
-            -- belongs to one run, appended after it -- and the first collected
-            -- step is st, except in a run shorter than st, where it is the last
-            -- step and the only one.
-            local log_mode = (t <= st) and ">" or ">>"
-            os.execute(string.format(
-                'python "%s/measure_square_mode.py" "%s" --center-x %.17g --center-y %.17g --crossing %s --append square_mode_live.csv %s square_mode_live.log 2>&1',
-                tools_dir, slice, primary_beam.x / pic_parameters.L_scale,
-                primary_beam.y / pic_parameters.L_scale, crossing, log_mode))
-        end
-
+        -- One shell for the directory and every pattern (utils.move_into says
+        -- why that matters). A move, not a sweep: the step produced exactly the
+        -- patterns above. The volume case copies instead, because its archive
+        -- below packs the slices as well and then removes every .dat.
         if not written.volume then
-            -- A move, not a sweep: the step produced exactly the patterns above,
-            -- and they are in ./diag now.
-            for _, pattern in ipairs(kept) do utils.remove_pattern(pattern) end
+            utils.move_into("./diag", kept)
         else
-            local archive_name = string.format("%d.zip", t)
+            utils.copy_into("./diag", kept)
+            local archive_name = string.format("%d.7z", t)
+            -- LZMA2 at -mx3, not the deflate-fastest a zip gets. What is being
+            -- packed is %e text: a few hundred bytes a line, the same exponents
+            -- and the same digit shapes line after line, which LZMA2 models far
+            -- better than deflate. A real 407 MB step packs to 51 MB instead of
+            -- 95 (8.0x against 4.3x) for 3.1 s instead of 2.3 -- eight tenths of
+            -- a second the step that just wrote those 407 MB does not feel.
+            -- -mx5 buys a further 7 % for eighteen times the CPU, which it would.
+            --
+            -- The three volume files of a step do repeat seventeen of their
+            -- twenty-four columns verbatim -- coordinates, B, E, div(E), UE, Te
+            -- all come from the grid, not from the group -- but they repeat 134
+            -- MB apart, and no dictionary a running simulation can afford
+            -- reaches that far. Measured, packing the step solid and packing it
+            -- file by file come out the same size, so that redundancy is simply
+            -- paid for three times here.
             -- -bso0 -bsp0 silence 7-Zip's banner, file list and progress meter.
             -- os.execute gives the child this run's own stdout, which is the one
             -- stream console_write owns, so without these the archiver writes
             -- over the progress bar. Its errors (-bse) are left alone: if the
             -- archive fails, the reason is worth more than a clean bar, and the
             -- WARNING below says only that it failed.
-            local archive = string.format("7z a -tzip -mx1 -mmt16 -bso0 -bsp0 %s *.dat", archive_name)
+            local archive = string.format(
+                "7z a -t7z -mx3 -mmt16 -bso0 -bsp0 %s *.dat", archive_name)
             local ok, _, exit_code = os.execute(archive)
             local archive_command_succeeded =
                 (ok == true and (exit_code == nil or exit_code == 0)) or ok == 0
@@ -187,24 +234,10 @@ function P.on_step(t, st, state)
             else
                 print("WARNING: diagnostics archive was not created; keeping *.dat files")
             end
+            -- The bar note goes away together with the work it announced.
+            if opic_progress_note then opic_progress_note("") end
         end
     end
-end
-
--- No state dependency: locates tools/ purely from package.path.
-function P.find_tools_dir()
-    for entry in package.path:gmatch("[^;]+") do
-        local lib_dir = entry:match("^(.*lib)[/\\]%?%.lua$")
-        if lib_dir then
-            local candidate = lib_dir .. "/../../tools"
-            local f = io.open(candidate .. "/measure_square_mode.py", "r")
-            if f then
-                f:close()
-                return candidate
-            end
-        end
-    end
-    return nil
 end
 
 return P

@@ -13,6 +13,10 @@ class MarkerParticles
   public:
     typedef std::map<std::string, std::deque<index_t>> MapNameToMarkers;
 
+    // particle_idx is a slot in this rank's Particles container, never a global
+    // placement index. Callers that hold the latter -- the native placement and
+    // the Lua binding of add() -- put it through Particles::slot_of_global_index
+    // first and record nothing for a particle this rank does not hold.
     void             insert_idx(const std::string& name, index_t particle_idx);
     void             remove_group(const std::string& name);
     void             remove_idx(index_t idx);

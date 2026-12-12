@@ -64,6 +64,17 @@ class Particles
     // process_idx and skip particle creation on non-owner ranks.
     void use_rank_partition(int rank, int size);
 
+    // The number a case script names a particle by is its global placement index:
+    // the count of lattice sites the placement loops walk, and the index set() is
+    // handed. Under MPI one rank in every partition_size holds that particle, and
+    // it holds it at a slot of its own. Anything that records an index to use
+    // later -- a marker list above all -- has to record the slot, or it points at
+    // whatever particle happens to sit there. Answers not_owned when this rank
+    // does not hold the particle, which is the caller's cue to record nothing:
+    // the rank that does hold it records it (docs/audits/Code_Audit_2026-09-05.md, 3).
+    static constexpr index_t not_owned = static_cast<index_t>(-1);
+    index_t                  slot_of_global_index(index_t p) const;
+
     const Particle& operator[](index_t p) const;
     Particle&       operator[](index_t p);
 
@@ -103,6 +114,21 @@ class Particles
     // DblVector userdata construction that set(..., group_name, ...) incurs.
     void set(index_t p, int group_id, double x, double y, double z, double vx, double vy, double vz, double ni);
 
+    // Appends. Deliberately unlike set() above, which is handed a global index
+    // and drops it when this rank does not own it: an appended particle has no
+    // global index to test, so add() takes everything it is given and the rank
+    // that called it is the rank that keeps it.
+    //
+    // A caller under MPI therefore has to decide for itself which rank creates
+    // what, and every injection callback in sim/lib does so the same way -- it
+    // returns immediately unless it is on rank 0 (groups/callbacks.lua,
+    // verification_callbacks.lua). That gate is not decoration: without it every
+    // rank would append the same plane of background and the replenished density
+    // would come out multiplied by the number of ranks. What it costs is
+    // balance, not correctness -- a long driven run puts its whole replacement
+    // population on one rank while the others only lose particles -- and the
+    // remedy is an ownership rule here rather than a gate there
+    // (docs/audits/Code_Audit_2026-09-05.md, 3).
     void add(const Particle& part);
 
     void add(const std::string& group_name, const DblVector& vec_r, const DblVector& vec_v, double ni);
@@ -110,11 +136,29 @@ class Particles
     // Fast path counterpart to the raw-double set() overload above.
     void add(int group_id, double x, double y, double z, double vx, double vy, double vz, double ni);
 
+    // Removes the slot outright, closing the gap. Throws std::out_of_range on an
+    // index past the end, and refuses to run under MPI at all: closing the gap
+    // renumbers every survivor, and the ownership rule p % size == rank is stated
+    // over the numbering fixed at placement. remove_later() is the operation that
+    // frees a slot without moving anything, and is what the particle loops use.
     void erase(index_t p);
 
-    // Called after bind_to_lua to drop particles not owned by this rank.
-    // Ownership rule: particle p belongs to rank (p % size).
-    void keep_rank_partition(int rank, int size);
+    // There was a second implementation of the ownership rule here -- a pass that
+    // walked the container after bind_to_lua and dropped what the rank did not
+    // own -- with a header comment saying it was called then. Nothing called it,
+    // and nothing should have: ownership is decided at placement by
+    // accepts_global_index(), so a particle a rank does not own is never created
+    // in the first place and there is nothing left to drop. What the pass would
+    // have done is renumber every survivor, which is the one thing this container
+    // must not do -- see remove_inactives() above for the three things that hold
+    // raw indices. Removed 2026-09-08 (docs/audits/Code_Audit_2026-09-05.md, 3).
+
+    // The container slot for slot, with the inactive flags and the free list,
+    // for the checkpoint (io/checkpoint.h). Slots are not compacted: the order
+    // is what the particle loops and the marker lists index, and a resumed run
+    // has to find every particle where the interrupted one left it.
+    void save_state(std::ostream& out) const;
+    void load_state(std::istream& in);
 
     ParticlesContainer::const_iterator begin() const { return data_.begin(); }
     ParticlesContainer::const_iterator end() const { return data_.end(); }

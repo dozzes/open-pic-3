@@ -2,7 +2,6 @@ param(
     [string]$Stamp = (Get-Date -Format "yyyyMMdd_HHmmss"),
     [int]$MpiRanks = 2,
     [int]$TimeSteps = 2,
-    [double]$BreakTimes = 0.8,
     [switch]$KeepPassedArtifacts,
     [string[]]$TaskMain
 )
@@ -55,28 +54,20 @@ function Convert-ToShortCase {
     $taskName = Split-Path -Leaf (Split-Path -Parent $SourceMain)
     $content = Get-Content -LiteralPath $SourceMain -Raw
 
-    # The MPI_Tests cases are already authored short for this harness: small grid
-    # (state.h_over_RL), low per-group macro_on_step, and the step clamp below.
-    # Only the two knobs that are plain top-level assignments are overridden here
-    # -- per-group settings live inside state.groups[] and are not rewritten;
-    # change them in the case file instead.
-    $content = Set-LuaAssignment -Content $content -Name "state.braking_times" -Value "$BreakTimes" -SourceName $taskName
-
-    # Only the PSTD case sets this to a number; the FDTD cases pin it to nil and
-    # physics.derive_scales ignores it there. Leave those alone so the params log
-    # keeps reporting what the case actually declared.
-    if ($content -match "(?m)^\s*state\.pstd_quick_test_steps\s*=\s*nil\s*$") {
-        # nothing to override
-    } else {
-        $content = Set-LuaAssignment -Content $content -Name "state.pstd_quick_test_steps" -Value "$TimeSteps" -SourceName $taskName -Optional
+    # The engine settings all flow through `state`, and sim_core.run() rejects
+    # writes made after it, so the harness limits go in front of the anchor
+    # line. min() keeps a case's own cap when it is the shorter one.
+    $anchor = 'require("sim_core").run(state)'
+    if (-not $content.Contains($anchor)) {
+        throw "${taskName}: no '$anchor' line -- only state-API cases can be shortened"
     }
-
-    $content += @"
-
+    $limits = @"
 -- MPI regression harness limits. Original task file is unchanged.
-pic_parameters.time_steps = math.min(pic_parameters.time_steps, $TimeSteps)
-pic_parameters.save_time_steps = 1
+state.max_time_steps = math.min(state.max_time_steps or math.huge, $TimeSteps)
+state.save_time_steps = 1
+
 "@
+    $content = $content.Replace($anchor, $limits + $anchor)
 
     Set-Content -LiteralPath $TargetMain -Value $content -Encoding UTF8
 }

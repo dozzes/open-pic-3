@@ -44,6 +44,11 @@ inline double R_TSC(double x, double h)
 /***************************************************************************
  * 3D particle form-factor                                                  *
  ***************************************************************************/
+inline double compatible_particle_axis(double offset,double x,double h)
+{
+    return offset==0.0 ? R(x,h) : R_TSC(x,h);
+}
+
 inline double R(double x, double y, double z, double h)
 {
     return R(x, h) * R(y, h) * R(z, h);
@@ -82,6 +87,27 @@ void gather_edge(const Grid& grid, const DblVector& at_point, CellVectorValue va
  * for specified position.                                                    *
  *****************************************************************************/
 void gather_face(const Grid& grid, const DblVector& at_point, CellVectorValue val, DblVector& ret_vec);
+
+/*****************************************************************************
+ * The part of each face-centered interpolation stencil that carries a field.  *
+ *                                                                             *
+ * Ohm's law leaves E, and with it UE, at exactly zero on every face it holds   *
+ * -- inside a body, and at the density floor when the case asks for it (see    *
+ * face_has_plasma in core/field_solver.h). For a force that is what the model  *
+ * says: no field, no force. For anything that reads the interpolated UE as a   *
+ * velocity to be dragged towards, a held face instead reads as electrons at    *
+ * rest, and an ion beside a cavity is braked towards zero rather than towards  *
+ * the plasma next to it.                                                       *
+ *                                                                             *
+ * Returning the live weight lets such a caller scale its rate by the part of   *
+ * the stencil that actually has electrons in it: the interpolated UE is already *
+ * the sum over live faces alone, so dividing by this weight recovers their mean *
+ * and multiplying the rate by it leaves a stencil with no live face exerting no *
+ * force at all. Same nodes and same weights as gather_face, component by        *
+ * component.                                                                    *
+ *****************************************************************************/
+void gather_face_live_weight(const Grid& grid, const Config::Parameters& params, const DblVector& at_point,
+                             DblVector& ret_weight);
 
 /*****************************************************************************
  * Gather cell-centered value.                                                *
@@ -166,6 +192,28 @@ double gather_vector(const GridT& grid, const DblVector& at_point, DblVector Gri
         return grid(i, j, k).*vec.*comp;
     }
 
+    if (Config::scatter_alg() == ScatterAlg::CompatibleQuadratic) {
+        const auto pi = static_cast<long long>(std::floor(at_point.x / h - Centering::x() + 0.5));
+        const auto pj = static_cast<long long>(std::floor(at_point.y / h - Centering::y() + 0.5));
+        const auto pk = static_cast<long long>(std::floor(at_point.z / h - Centering::z() + 0.5));
+        const double wx[3] = {compatible_particle_axis(Centering::x(), ((pi-1) + Centering::x()) * h - at_point.x, h), compatible_particle_axis(Centering::x(), ((pi+0) + Centering::x()) * h - at_point.x, h), compatible_particle_axis(Centering::x(), ((pi+1) + Centering::x()) * h - at_point.x, h)};
+        const double wy[3] = {compatible_particle_axis(Centering::y(), ((pj-1) + Centering::y()) * h - at_point.y, h), compatible_particle_axis(Centering::y(), ((pj+0) + Centering::y()) * h - at_point.y, h), compatible_particle_axis(Centering::y(), ((pj+1) + Centering::y()) * h - at_point.y, h)};
+        const double wz[3] = {compatible_particle_axis(Centering::z(), ((pk-1) + Centering::z()) * h - at_point.z, h), compatible_particle_axis(Centering::z(), ((pk+0) + Centering::z()) * h - at_point.z, h), compatible_particle_axis(Centering::z(), ((pk+1) + Centering::z()) * h - at_point.z, h)};
+        double ret_val = 0.0;
+        for (long long i = pi - 1; i <= pi + 1; ++i)
+            for (long long j = pj - 1; j <= pj + 1; ++j)
+                for (long long k = pk - 1; k <= pk + 1; ++k) {
+                    if (i < 0 || j < 0 || k < 0 || i >= static_cast<long long>(grid.size_x())
+                        || j >= static_cast<long long>(grid.size_y()) || k >= static_cast<long long>(grid.size_z()))
+                        continue;
+                    ret_val += (grid(static_cast<index_t>(i), static_cast<index_t>(j), static_cast<index_t>(k)).*vec.*comp)
+                               * wx[i-pi+1]
+                               * wy[j-pj+1]
+                               * wz[k-pk+1];
+                }
+        return ret_val;
+    }
+
     if (Config::scatter_alg() == ScatterAlg::TSC) {
         const auto pi = static_cast<long long>(std::floor(at_point.x / h - Centering::x() + 0.5));
         const auto pj = static_cast<long long>(std::floor(at_point.y / h - Centering::y() + 0.5));
@@ -233,7 +281,7 @@ double gather_scalar(const GridT& grid, const DblVector& at_point, double GridT:
     }
 
 
-    if (Config::scatter_alg() == ScatterAlg::TSC) {
+    if ((Config::scatter_alg() == ScatterAlg::TSC || Config::scatter_alg() == ScatterAlg::CompatibleQuadratic)) {
         const auto pi = static_cast<long long>(std::floor(at_point.x / h - Centering::x() + 0.5));
         const auto pj = static_cast<long long>(std::floor(at_point.y / h - Centering::y() + 0.5));
         const auto pk = static_cast<long long>(std::floor(at_point.z / h - Centering::z() + 0.5));
@@ -276,6 +324,7 @@ using DensityGrid = GridContainer<Density>;
 
 void scatter_particle_std(const Particle& particlep, DensityGrid& grid, const DblVector& dr);
 void scatter_particle_ngp(const Particle& particle, DensityGrid& grid, const DblVector& dr);
+void scatter_particle_compatible(const Particle& particle, DensityGrid& grid, const DblVector& dr);
 void scatter_particle_tsc(const Particle& particle, DensityGrid& grid, const DblVector& dr);
 
 /***************************************************************************

@@ -32,14 +32,25 @@ template <typename T, std::size_t Alignment> struct AlignedAllocator
         // Use the larger of the requested Alignment and the natural alignment of T.
         std::size_t actual_alignment = (Alignment > alignof(T)) ? Alignment : alignof(T);
 
+        // The block is also rounded up to whole alignment units, so with a
+        // cache-line Alignment it owns its last line as well as its first. An
+        // element size that is not a multiple of the line (a 56-byte density
+        // node) otherwise ends the array mid-line, and the rest of that line may
+        // be another heap block that some other thread writes: a per-thread
+        // deposit buffer would share a line with it (false sharing).
+        const std::size_t bytes = n * sizeof(T);
+        if (bytes > std::numeric_limits<std::size_t>::max() - (actual_alignment - 1))
+            throw std::bad_array_new_length();
+        const std::size_t whole_units = (bytes + actual_alignment - 1) / actual_alignment * actual_alignment;
+
         void* ptr = nullptr;
 #if defined(_MSC_VER) || defined(__MINGW32__)
         // Use the computed alignment.
-        ptr = _aligned_malloc(n * sizeof(T), actual_alignment);
+        ptr = _aligned_malloc(whole_units, actual_alignment);
         if (!ptr)
             throw std::bad_alloc();
 #else
-        if (posix_memalign(&ptr, actual_alignment, n * sizeof(T)) != 0)
+        if (posix_memalign(&ptr, actual_alignment, whole_units) != 0)
             throw std::bad_alloc();
 #endif
         return static_cast<T*>(ptr);

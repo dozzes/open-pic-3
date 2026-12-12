@@ -1,44 +1,40 @@
 #pragma once
 
-// Per-step functions for the hybrid PIC advance and the top-level simulation loop.
+// The top-level hybrid PIC driver. The step itself is documented above
+// simulate() in sim_loop.cpp; its parts live in:
+//   particle_push.h   - pushers, kappa friction, scatter of one particle;
+//   particle_mover.h  - the half- and full-step movers over all particles;
+//   grid_moments.h    - moments on the grid and the density floor;
+//   field_solver.h    - Faraday, Ohm's law and the time-centred field pieces.
 //
-// Time-step cycle (leapfrog):
-//   I.   B(m) -> B(m+1/2)           calc_magnetic_field_half_time (core/field_solver.h)
-//   II.  push particles to (m+1/2)  move_particles_half_time  +  scatter -> grid
-//   III. scatter -> grid             (see gather_scatter.h: from_particles_to_grid)
-//   IV.  push particles to (m+1)    move_particles_full_time
-//   V.   B(m+1/2) -> B(m+1)         calc_magnetic_field_half_time (repeated)
-//   VI.  UE, E from Ohm's law        calc_electrons_velocity, calc_electric_field
-//
-// The field solver lives in core/field_solver.h, the electron closure in
-// core/electron_model.h, grid filters in core/filters.h; this header keeps
-// the particle-advance functions and the driver.
+// The ions are advanced by a leapfrog; the field is not. E is an algebraic
+// function of B through Ohm's law, so a half advanced with the E at its start
+// is the explicit Euler step, unconditionally amplifying on the whistler
+// branch. Each half is instead one or more time-centred pieces; see
+// advance_magnetic_field_piece.
 
-#include "util/opic_fwd.h"
-#include "grid/grid.h"
 #include "core/field_solver.h"
+#include "core/grid_moments.h"
+#include "core/particle_mover.h"
+#include "core/particle_push.h"
 #include "core/solver_workspace.h"
-#include <string>
+#include "grid/grid.h"
 
 namespace PIC {
 
-typedef GridContainer<Density> DensityGrid;
-void                           move_particles_half_time(std::vector<DensityGrid>& density_grids,
-                                                        const Grid&               grid,
-                                                        Particles&                particles,
-                                                        const std::string&        group_name);
-
-void move_particles_full_time(const Grid& grid, Particles& particles, const std::string& group_name);
-
-void push_particle_Boris(const Grid& grid, Particle& particle);
-void scatter_particle_snapshot(const Particle& particle, DensityGrid& grid);
-
-// Single driver for both serial and MPI replicated-grid runs; the mode is
-// taken from Mpi::enabled(). In MPI mode each rank holds the full grid and a
-// slice of the particles: after each scatter step all ranks sum their density
-// moments via MPI_Allreduce (a no-op in serial runs), file output happens on
-// the root rank only, and per-particle diagnostics are skipped (particles are
-// rank-distributed and there is no gather step).
-void simulate(Grid& grid, Particles& particles);
+// One driver for serial and MPI replicated-grid runs. In MPI mode each rank
+// holds the full grid and a slice of the particles: moments are summed across
+// ranks after each scatter, files are written by the root rank, and
+// per-particle diagnostics are skipped (there is no gather step).
+//
+// A session configured through io/checkpoint.h may end early, after writing a
+// checkpoint, or start where an earlier session ended; the outcome says which
+// of the two ends the run reached.
+enum class SimulationOutcome
+{
+    Completed,   // every step made
+    Checkpointed // stopped on request, the state written to checkpoint.opic
+};
+SimulationOutcome simulate(Grid& grid, Particles& particles);
 
 } // namespace PIC

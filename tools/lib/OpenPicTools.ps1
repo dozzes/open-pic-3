@@ -70,27 +70,34 @@ function Invoke-OpenPicProcess {
     return $process.ExitCode
 }
 
-# Replaces the right-hand side of a top-level "name = ..." Lua assignment.
-# Warns instead of silently no-opping when the variable is absent: a renamed
-# task variable must not leave a full-length production value in effect.
-# -Optional suppresses the warning for variables not every task defines.
-function Set-LuaAssignment {
+# Restores the whole-grid dumps a run archived away, so that Measure-GridMetrics
+# has a volume to measure instead of the z-plane slices that survive unpacked.
+#
+# Which archive a run leaves behind changed on 2026-08-20: the diagnostics were
+# packed with "7z a -tzip -mx1" into <step>.zip before that date and with
+# "7z a -t7z -mx3" after it. A caller that names one of the two forms stops
+# finding anything the day the writer changes -- the verification benchmark then
+# measured the one z-plane left on disk, could not form a divergence from a
+# single plane, and reported a failure that had nothing to do with the physics
+# it was checking. Both forms are accepted here, and a case directory may hold
+# them side by side.
+function Expand-OpenPicGridDumps {
     param(
-        [string]$Content,
-        [string]$Name,
-        [string]$Value,
-        [string]$SourceName,
-        [switch]$Optional
+        [Parameter(Mandatory = $true)][string]$RunDir,
+        [Parameter(Mandatory = $true)][string]$RepoRoot
     )
 
-    # Escaped so dotted groups-schema names ("state.braking_times") match
-    # literally instead of letting the dot stand for any character.
-    $pattern = "(?m)^(\s*" + [regex]::Escape($Name) + "\s*=\s*).+$"
-    if ($Content -notmatch $pattern) {
-        if (-not $Optional) {
-            Write-Warning "${SourceName}: no line matched '$Name = ...'; original value left in effect"
-        }
-        return $Content
+    $sevenZip = Join-Path $RepoRoot "7z.exe"
+    if (-not (Test-Path -LiteralPath $sevenZip)) {
+        return
     }
-    return $Content -replace $pattern, "`${1}$Value"
+
+    Get-ChildItem -LiteralPath $RunDir -File |
+        Where-Object { $_.Extension -in @(".7z", ".zip") } |
+        ForEach-Object {
+            & $sevenZip e -y ("-o{0}" -f $RunDir) $_.FullName "all_xyz_grd_*.dat" | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to extract whole-grid diagnostics from $($_.FullName)"
+            }
+        }
 }

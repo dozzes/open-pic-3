@@ -14,12 +14,20 @@
 // seed exactly. Because seeding happens at first use, changing random_seed
 // after any rnd() call has no effect on that thread's stream.
 //
-// MPI: Lua-side particle placement (sim/lib/init_particles.lua) runs on every
-// rank with the same seed and consumes the stream identically, so all ranks
-// generate the same global particle set; the rank partition then just selects
-// disjoint subsets. Any future C++ placement loop must stay single-threaded
-// for the same reason -- a parallel loop maps particle index to RNG stream
-// via thread id, which is chunking-dependent and breaks this invariant.
+// Nothing in the engine draws from this generator at present; the randomness a
+// run actually contains is placed by the script layer, from Lua's own
+// generator. That generator is seeded from this same parameter, in
+// sim/lib/groups/sim_core.lua, immediately before placement -- so a case states
+// one number and both layers obey it.
+//
+// MPI: Lua-side particle placement (sim/lib/groups/init_particles.lua) runs on
+// every rank with the same seed and consumes the stream identically, so all
+// ranks generate the same global particle set; the rank partition then just
+// selects disjoint subsets. This is why the seeding call on the script side
+// must not mix the rank index in. Any future C++ placement loop must stay
+// single-threaded for the same reason -- a parallel loop maps particle index to
+// RNG stream via thread id, which is chunking-dependent and breaks this
+// invariant.
 inline std::mt19937_64& rnd_engine()
 {
     thread_local std::mt19937_64 engine(

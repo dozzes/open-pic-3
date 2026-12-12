@@ -7,6 +7,7 @@
 #include "core/gather_scatter.h"
 #include "config/config.h"
 #include "io/io_utilities.h"
+#include "util/cache_line.h"
 
 #include <omp.h>
 #include <cstdio>
@@ -14,6 +15,15 @@
 using namespace std;
 
 namespace {
+
+// The columns format_particle_line writes, named once for both files that hold
+// them. Marker files carried this line and group files did not, which made two
+// dumps of the same fifteen columns readable by different code -- and the group
+// files, being the larger ones, were the pair that needed it.
+const char* const particle_header = "X\tY\tZ\t"
+                                    "V\tVx\tVy\tVz\t"
+                                    "B\tBx\tBy\tBz\t"
+                                    "E\tEx\tEy\tEz\n";
 
 // snprintf into a caller-owned buffer instead of fprintf: lets the per-particle
 // formatting run in parallel (each thread formats into its own string), with a
@@ -73,13 +83,14 @@ void save_particles_group(const Grid& grid, const Particles& particles, const st
     const bool move_all = (group_name == ParticleGroups::all_particles_name);
 
     const long     n           = (long)particles.size();
-    const int      max_threads = omp_get_max_threads();
-    vector<string> thread_bufs(max_threads);
+    const int max_threads = omp_get_max_threads();
+    // Each thread's string on lines of its own: its size changes on every append.
+    vector<PerThread<string>> thread_bufs(max_threads);
 
 #pragma omp parallel
     {
         const int tid = omp_get_thread_num();
-        string&   buf = thread_bufs[tid];
+        string&   buf = thread_bufs[tid].value;
         char      line[320];
 
 #pragma omp for schedule(static)
@@ -104,8 +115,10 @@ void save_particles_group(const Grid& grid, const Particles& particles, const st
         return;
     }
 
-    for (const string& buf : thread_bufs)
-        fwrite(buf.data(), 1, buf.size(), fout);
+    fputs(particle_header, fout);
+
+    for (const PerThread<string>& buf : thread_bufs)
+        fwrite(buf.value.data(), 1, buf.value.size(), fout);
 
     fclose(fout);
 }
@@ -139,11 +152,7 @@ void save_particles(const Grid& grid, const Particles& particles)
         if (!fout) {
             cerr << "\nCan't save data: " << file_name << endl;
         } else {
-            const char* the_header = "X\tY\tZ\t"
-                                     "V\tVx\tVy\tVz\t"
-                                     "B\tBx\tBy\tBz\t"
-                                     "E\tEx\tEy\tEz\n";
-            fputs(the_header, fout);
+            fputs(particle_header, fout);
             for (index_t i = 0; i != vec_idx.size(); ++i) {
                 save_particle(grid, particles, vec_idx[i], fout);
             }

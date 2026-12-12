@@ -1,5 +1,18 @@
-﻿cmake_minimum_required(VERSION 3.13)
+cmake_minimum_required(VERSION 3.13)
 project(open-pic LANGUAGES CXX C)
+
+# Refuse a 32-bit toolchain here, at configure time. Production cases need
+# more memory than a 32-bit address space holds, and the only runtime symptom
+# of a silently-wrong configure (a CMake Tools kit without amd64, an x86
+# developer console feeding Ninja) is "bad allocation" at simulation start.
+# The run header's "OS Windows 32-bit/64-bit" line reports this compile-time
+# bitness, not the actual OS.
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    message(FATAL_ERROR
+        "32-bit toolchain detected. Configure for x64 instead: a Visual "
+        "Studio generator (default platform is x64), an amd64 kit in VS Code "
+        "CMake Tools, or an x64 Native Tools console for Ninja.")
+endif()
 
 set(CMAKE_CONFIGURATION_TYPES "Debug;Release;RelWithDebInfo" CACHE STRING "" FORCE)
 
@@ -16,7 +29,6 @@ endif()
 add_subdirectory(3rdparty/lua-5.4.8)
 
 option(OPENPIC_BUILD_TESTS "Build OpenPIC verification tests" OFF)
-option(OPENPIC_PROFILE_PARTICLE_PHASES "Print detailed move_particles_half_time phase timings" OFF)
 option(OPENPIC_PARTICLE_STATIC_SCHEDULE "Use OpenMP static schedule in move_particles_half_time" OFF)
 option(OPENPIC_PARTICLE_AUTO_SCHEDULE "Use guided particle scheduling below 24 threads and static at 24+" ON)
 option(OPENPIC_BENCHMARK_TIMINGS "Print low-overhead machine-readable simulation stage timings" OFF)
@@ -32,11 +44,26 @@ set(SOURCES
     src/core/check_particle.cpp
     src/core/electron_model.cpp
     src/core/field_solver.cpp
+    src/core/field_energy_budget.cpp
+    src/core/ohm_edge_adjoint.cpp
+    src/core/hall_spectral_correction.cpp
+    src/core/compatible_hall_curl.cpp
+    src/core/pair10_ohm.cpp
+    src/core/field_stage_diagnostics.cpp
+    src/core/magnetic_diagnostics.cpp
     src/core/filters.cpp
     src/core/gather_scatter.cpp
+    src/core/grid_moments.cpp
+    src/core/particle_mass_coupling.cpp
+    src/core/particle_energy_budget.cpp
+    src/core/particle_mover.cpp
+    src/core/particle_push.cpp
+    src/core/run_diagnostics.cpp
     src/core/sim_loop.cpp
+    src/grid/boundary_sync.cpp
     src/grid/grid.cpp
     src/grid/grid_filters.cpp
+    src/io/checkpoint.cpp
     src/io/io_utilities.cpp
     src/io/save_grid.cpp
     src/io/save_particles.cpp
@@ -46,25 +73,42 @@ set(SOURCES
     src/mpi/mpi_runtime.cpp
     src/particles/marker_particles.cpp
     src/particles/particle_groups.cpp
+    src/particles/particle_placement.cpp
     src/particles/particles.cpp
 )
 set(HEADERS
     src/config/config.h
     src/config/constants.h
     src/config/diagnostics.h
+    src/core/benchmark_timings.h
     src/core/cell_stencil.h
     src/core/check_particle.h
     src/core/electron_model.h
     src/core/field_solver.h
+    src/core/field_energy_budget.h
+    src/core/ohm_edge_adjoint.h
+    src/core/hall_spectral_correction.h
+    src/core/compatible_hall_curl.h
+    src/core/pair10_ohm.h
+    src/core/particle_energy_budget.h
+    src/core/field_stage_diagnostics.h
+    src/core/magnetic_diagnostics.h
     src/core/filters.h
     src/core/gather_scatter.h
+    src/core/grid_moments.h
     src/core/heat_solver.h
+    src/core/particle_mover.h
+    src/core/particle_push.h
+    src/core/run_diagnostics.h
     src/core/simulate.h
     src/core/solver_workspace.h
+    src/grid/boundary_sync.h
     src/grid/grid.h
     src/grid/grid_filters.h
     src/grid/vector_3d.h
     src/grid/vector_3d.inl
+    src/io/binary_io.h
+    src/io/checkpoint.h
     src/io/io_utilities.h
     src/io/save_grid.h
     src/io/save_particles.h
@@ -75,8 +119,10 @@ set(HEADERS
     src/mpi/mpi_runtime.h
     src/particles/marker_particles.h
     src/particles/particle_groups.h
+    src/particles/particle_placement.h
     src/particles/particles.h
     src/util/aligned_alloc.h
+    src/util/cache_line.h
     src/util/msvc.h
     src/util/opic_fwd.h
     src/util/utility.h
@@ -161,10 +207,6 @@ target_compile_definitions(openpic_build_flags INTERFACE FMT_HEADER_ONLY)
 
 target_link_libraries(openpic_core PRIVATE openpic_build_flags)
 
-if(OPENPIC_PROFILE_PARTICLE_PHASES)
-    target_compile_definitions(openpic_core PRIVATE OPENPIC_PROFILE_PARTICLE_PHASES)
-endif()
-
 if(OPENPIC_PARTICLE_STATIC_SCHEDULE)
     target_compile_definitions(openpic_core PRIVATE OPENPIC_PARTICLE_STATIC_SCHEDULE)
 endif()
@@ -204,7 +246,7 @@ if(OPENPIC_ENABLE_MPI)
     target_compile_definitions(openpic_build_flags INTERFACE OPENPIC_ENABLE_MPI)
 
     # Distinguish the MPI binary from the serial one so both can coexist in
-    # the same bin/ directory without one overwriting the other.
+    # the same bin/<Config> directory without one overwriting the other.
     set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}_mpi")
 endif()
 
@@ -213,19 +255,26 @@ if(OPENPIC_BUILD_TESTS)
 
     add_executable(openpic_tests "tests/openpic_tests.cpp" $<TARGET_OBJECTS:openpic_core>)
     target_link_libraries(openpic_tests PRIVATE liblua openpic_build_flags)
+    target_compile_definitions(openpic_tests PRIVATE OPENPIC_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 
     add_test(NAME openpic_tests COMMAND openpic_tests)
 endif()
 
 # 9. OUTPUT AND DEBUGGER PROPERTIES
+# The explicit $<CONFIG> pins the executable to bin/<Config> under every
+# generator: multi-config (Visual Studio) appends the subdirectory on its own
+# only when the property has no generator expression, and single-config
+# (Ninja) never appends one — without this, the same project emits
+# bin/Release/open-pic.exe or bin/open-pic.exe depending on who configured,
+# and PATH/scripts point at bin/Release.
 set_target_properties(${PROJECT_NAME} PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
 )
 if(OPENPIC_BUILD_TESTS)
-    # Keep both executables in the same bin/ directory so run instructions
-    # and scripts need only one path convention.
+    # Keep both executables in the same bin/<Config> directory so run
+    # instructions and scripts need only one path convention.
     set_target_properties(openpic_tests PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>"
     )
 endif()
 

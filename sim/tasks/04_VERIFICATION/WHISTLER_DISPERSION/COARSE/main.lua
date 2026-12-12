@@ -1,8 +1,8 @@
 -- main.lua -- WHISTLER_DISPERSION/COARSE
 -- =====================================================================
--- Purpose: docs/AHKASH_Comparison.md sec.5 -- does OpenPIC's leapfrog/
+-- Purpose: docs/literature/AHKASH_Comparison.md sec.5 -- does OpenPIC's leapfrog/
 -- FDTD time scheme reproduce the parallel whistler dispersion relation
--- (docs/Hybrid_Condition_h_gt_cWpi.md, "Whistler-Branch Argument"):
+-- (docs/model/Hybrid_Condition_h_gt_cWpi.md, "Whistler-Branch Argument"):
 --
 --   omega = V_A * k * ( sqrt(1 + (k*d_i/2)^2) + k*d_i/2 )     ["+" branch]
 --

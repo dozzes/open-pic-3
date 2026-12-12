@@ -23,8 +23,73 @@
 
 local P = {}
 
+-- ParticleGroups stores charge and mass in proton units (Z and A), while a
+-- groups/ case states the physical ion mass in grams.  Keep that conversion in
+-- the one constructor used by every placement branch.  Passing (1, 1) here is
+-- harmless only for a proton group; for any other species it changes both the
+-- Lorentz acceleration and the kinetic-energy diagnostic while physics.lua
+-- continues to report the requested species' RL/Wci.
+local function engine_mass_mp(group)
+    return group.mi / require("cgs").mp
+end
+
+-- The production-path guard against a future unit regression: the values used
+-- by push_particle() must be the values the case declared.  It is a function
+-- of its own rather than the tail of the constructor below because the native
+-- fast path registers its group inside C++ and has to answer the same check.
+local function verify_engine_group(group, mass_mp)
+    local engine_group = pic_particle_groups:get_group(group.name)
+    if engine_group.charge ~= group.Z or engine_group.mass ~= mass_mp then
+        error(string.format(
+            "particle group '%s' registered as Z=%g, A=%g; expected Z=%g, A=%g",
+            group.name, engine_group.charge, engine_group.mass, group.Z, mass_mp))
+    end
+    return engine_group.id
+end
+
+local function create_engine_group(group)
+    local mass_mp = engine_mass_mp(group)
+    local diag = group.save_particles and Diagnostics.save_all
+                 or Diagnostics.save_grid_values
+    local created = pic_particle_groups:create_group(group.name, group.Z, mass_mp, diag)
+    if not created then
+        error("particle group '" .. group.name .. "' already exists")
+    end
+    return verify_engine_group(group, mass_mp)
+end
+
 local function random_offset(dist)
     return dist * (math.random() - 0.5)
+end
+
+-- Velocity plus a Maxwellian kick for a warm group; identity, no draws, for a cold one.
+-- Applied after W0_num takes the bulk velocity; every MPI rank draws the same numbers.
+local function thermal_kick(group)
+    local sigma = group.v_th or 0.0
+    if sigma <= 0.0 then
+        return function(vx, vy, vz) return vx, vy, vz end
+    end
+    local thermal = require("thermal")
+    return function(vx, vy, vz)
+        return thermal.maxwellian(sigma, math.random, vx, vy, vz)
+    end
+end
+
+-- A placement loop can run for minutes with nothing on stdout -- a background
+-- lattice or a dense cloud both do this -- and a silent console reads as a
+-- hang. One dot per DOT_STEP macroparticles placed is a heartbeat: each
+-- placement opens a row labeled with its group's name, streams dots onto it
+-- as the lattice fills, and closes it with a newline, so every dot run on the
+-- screen says which group it belongs to. The dot itself is printed at the one
+-- point in each placement function where pk already advances, so it costs one
+-- integer comparison per particle rather than a call of its own.
+local DOT_STEP = 2000000
+
+-- Result rows in the same "  label value" grid as the setup table
+-- (groups/sim_core.lua), so the whole startup screen shares one alignment and
+-- one way of writing numbers (print_mpi.number).
+local function row(proc_idx, name, value)
+    print_mpi.print_root(proc_idx, string.format("  %-22s %s\n", name, print_mpi.number(value)))
 end
 
 -- ============================================================================
@@ -201,6 +266,69 @@ function P.region_volume(group)
         return (4.0/3.0) * pi * Rx^3
     end
     return (4.0/3.0) * pi * Rx * Ry * Rz
+end
+
+-- Continuum <v^2> coefficient used by physics.lua for the initial kinetic
+-- energy.  It belongs beside the placement formulas: changing how a shape is
+-- aimed must change its energy normalization in the same module.
+--
+-- An ellipsoidal homologous release has one fifth of v_max^2 in each of its
+-- three normalized coordinates, hence W/(M v_max^2) = 3/10.  A radial cone is
+-- different: every particle has the same axial v_max and a transverse velocity
+-- from the virtual apex.  Averaging a uniform elliptical cross-section gives
+--
+--   <v_perp^2>/v_max^2 = (s1^2+s2^2)(tip-1)^2/(16 half^2).
+--
+-- Directed populations have no transverse spread and retain the usual 1/2.
+function P.kinetic_energy_factor(group)
+    local config = group.config
+    if config.motion == "directed" then return 0.5 end
+    if config.geometry == "ellipsoid" then return 0.3 end
+    if config.geometry == "cone" then
+        local half, s1, s2 = axis_semi_axes(
+            config.axis, group.Rx, group.Ry, group.Rz)
+        local flare = config.cone_tip_ratio - 1.0
+        local transverse = (s1*s1 + s2*s2) * flare*flare / (16.0 * half*half)
+        return 0.5 * (1.0 + transverse)
+    end
+    error("group '" .. group.name .. "': no kinetic-energy factor for geometry '"
+          .. tostring(config.geometry) .. "'")
+end
+
+-- Solid angle the release opens into, for the braking radius in physics.lua.
+-- It lives here for the same reason the energy factor above does: the number
+-- follows from how place_cone aims its particles, and that formula is here.
+--
+-- A radial cone drives field out of a CONE, not out of a sphere, so the
+-- magnetic energy it has to displace to reach radius R is (B0^2/8pi)(Omega/3)R^3
+-- rather than (B0^2/8pi)(4pi/3)R^3. Ignoring that is not a small error: at the
+-- one steradian of a laser-plasma plume the swept volume is a twelfth of the
+-- sphere's, so the sphere formula understates the radius by (4pi/Omega)^(1/3).
+--
+-- place_cone sends every ray from a virtual apex at 2*half/(tip-1) behind the
+-- base center, so the half-angles are atan(s1/apex_len) and atan(s2/apex_len).
+-- With the circular cross-section every case in the tree uses (s1 = s2),
+-- Omega = 2pi(1 - cos(theta)) is exact; an elliptical one is carried on the
+-- geometric mean of the two tangents, which is the same expression again when
+-- they agree. A converging cone (tip < 1) puts its apex in front instead of
+-- behind, and opens the same angle either way, hence the absolute value.
+--
+-- Everything else returns the full sphere, which leaves its braking radius
+-- exactly as it stands: an ellipsoidal release does expand into 4pi, and a
+-- directed population does not expand at all -- its Rb is a reference number
+-- (see physics.lua) and giving it a solid angle would move a logged quantity
+-- without making it mean any more.
+function P.release_solid_angle(group)
+    local config = group.config
+    if config.geometry == "cone" and config.motion ~= "directed" then
+        local half, s1, s2 = axis_semi_axes(
+            config.axis, group.Rx, group.Ry, group.Rz)
+        local apex_len = math.abs(2.0 * half / (config.cone_tip_ratio - 1.0))
+        local tan_theta = math.sqrt((s1 / apex_len) * (s2 / apex_len))
+        return 2.0 * math.pi
+               * (1.0 - 1.0 / math.sqrt(1.0 + tan_theta * tan_theta))
+    end
+    return 4.0 * math.pi
 end
 
 function P.count_region(group)
@@ -397,6 +525,8 @@ local function place_ellipsoid(state, group, pk_start)
     local to_Rz       = Rz + macro_dist
     local pk          = pk_start
     local W0_num      = 0.0
+    local next_dot    = pk_start + DOT_STEP
+    print_mpi.print_root(state.proc_idx, string.format("  %-22s ", group.name))
 
     local function inside(x, y, z)
         if isotropic then return (x*x + y*y + z*z) <= Rx_Sq end
@@ -464,6 +594,33 @@ local function place_ellipsoid(state, group, pk_start)
         return 1.0 + mode_an * math.cos(mode_mn * phi - mode_phase)
     end
 
+    -- The mode weight summed over the images the mirroring below makes of one
+    -- base-octant point. Not the number of images times the weight at the base
+    -- point: the pattern is a function of the azimuth, and every mirroring
+    -- changes the azimuth. Reflecting y takes the azimuth to minus itself, which
+    -- turns cos(m*phi - phase) into cos(m*phi + phase); reflecting x takes it to
+    -- pi minus itself, which for an even mode number does the same. The two
+    -- agree only when the phase is zero or a half turn, so a seeded pattern with
+    -- any other phase used to be placed with the base octant's weight over all
+    -- eight octants -- a pattern of the requested mode number, but standing at
+    -- the base octant's phase everywhere and mirror-symmetric about every
+    -- coordinate plane instead of rotated by the phase
+    -- (docs/audits/Code_Audit_2026-09-05.md, 3). The code checks that the mode number is
+    -- even, which is the other half of the same invariance; the phase went
+    -- unchecked.
+    --
+    -- With no mode seeded every weight is one and this is the plain image count:
+    -- eight for a point off every coordinate plane, four on a plane, two on an
+    -- axis, one at the centre.
+    local function mode_weight_sum(x, y, z)
+        local s = mode_weight(x, y)
+        if y ~= 0.0 then s = s + mode_weight(x, -y) end
+        if x ~= 0.0 then s = s + mode_weight(-x, y) end
+        if x ~= 0.0 and y ~= 0.0 then s = s + mode_weight(-x, -y) end
+        -- Reflecting z leaves the azimuth alone, so it only doubles the count.
+        return (z ~= 0.0) and 2.0 * s or s
+    end
+
     local ni_norm = 1.0
     if (soft_edge or mode_seed) and not preserve_core_density then
         local weight_sum = 0.0
@@ -471,15 +628,7 @@ local function place_ellipsoid(state, group, pk_start)
         for y = 0.0, to_Ry, macro_dist do
         for z = 0.0, to_Rz, macro_dist do
             if inside(x, y, z) then
-                local mult = 1
-                if z ~= 0.0 then mult = mult + 1 end
-                if y ~= 0.0 then mult = mult + 1 end
-                if x ~= 0.0 then mult = mult + 1 end
-                if x ~= 0.0 and y ~= 0.0 then mult = mult + 1 end
-                if x ~= 0.0 and z ~= 0.0 then mult = mult + 1 end
-                if y ~= 0.0 and z ~= 0.0 then mult = mult + 1 end
-                if x ~= 0.0 and y ~= 0.0 and z ~= 0.0 then mult = mult + 1 end
-                weight_sum = weight_sum + mult * taper(x, y, z) * mode_weight(x, y)
+                weight_sum = weight_sum + taper(x, y, z) * mode_weight_sum(x, y, z)
             end
         end
         end
@@ -487,17 +636,28 @@ local function place_ellipsoid(state, group, pk_start)
         ni_norm = macro_num / weight_sum
     end
 
-    pic_particle_groups:create_group(group.name, 1.0, 1.0, Diagnostics.save_grid_values)
-    local group_id = pic_particle_groups:get_group(group.name).id
+    local group_id = create_engine_group(group)
 
     -- (sx,sy,sz) is the mirrored LATTICE point, which decides where the particle
     -- is aimed; (dx,dy,dz) is the same point after jitter, which is where it is
     -- put. They differ only when jitter is on, and the velocity deliberately
     -- follows the ideal lattice rather than the perturbed position.
-    local function place_at(sx, sy, sz, dx, dy, dz, ni_here)
-        local vx, vy, vz = velocity_at(sx, sy, sz)
+    --
+    -- The mode weight is taken here, at the mirrored point, for the reason set
+    -- out at mode_weight_sum: it is a function of the azimuth, and every image
+    -- stands at an azimuth of its own. `ni_base` is what the image shares with
+    -- the base point -- the density and the edge taper, both of which depend on
+    -- the coordinates only through their squares.
+    local kick = thermal_kick(group)
+    local function place_at(sx, sy, sz, dx, dy, dz, ni_base)
+        local vx, vy, vz = kick(velocity_at(sx, sy, sz))
+        local ni_here    = ni_base * mode_weight(sx, sy)
         pic_particles:set(pk, group_id, gx + dx, gy + dy, gz + dz, vx, vy, vz, ni_here)
         pk = pk + 1
+        if pk >= next_dot then
+            print_mpi.print_root(state.proc_idx, ".")
+            next_dot = next_dot + DOT_STEP
+        end
     end
 
     local marker_z0      = group.name .. "_nominal_z=0"
@@ -523,7 +683,7 @@ local function place_ellipsoid(state, group, pk_start)
                 if not inside(xj, yj, zj) then xj, yj, zj = x, y, z end
             end
 
-            local ni_here = ni * ni_norm * taper(x, y, z) * mode_weight(x, y)
+            local ni_here = ni * ni_norm * taper(x, y, z)
 
             place_at( x,  y,  z,  xj,  yj,  zj, ni_here)
             if z ~= 0.0 then place_at( x,  y, -z,  xj,  yj, -zj, ni_here) end
@@ -560,16 +720,27 @@ local function place_ellipsoid(state, group, pk_start)
                 place_at(-x, -y, -z, -xj, -yj, -zj, ni_here)
             end
 
+            -- Every image of this base point carries the same speed -- a radial
+            -- velocity only changes sign with the coordinate, a directed one
+            -- does not change at all -- so the images differ in the energy sum
+            -- only through their mode weights, which is what mode_weight_sum
+            -- adds up. The factor used to be a flat eight images per base point,
+            -- which counts the points on the coordinate planes two, four or eight
+            -- times over: they have four images, or two, or one. The
+            -- normalization a few lines above had the multiplicity right all
+            -- along; only this sum did not
+            -- (docs/audits/Code_Audit_2026-09-05.md, 3).
             local vx, vy, vz = velocity_at(x, y, z)
-            W0_num = W0_num + (vx*vx + vy*vy + vz*vz) * ni_here
+            W0_num = W0_num + mode_weight_sum(x, y, z) * (vx*vx + vy*vy + vz*vz) * ni_here
         end
     end
     end
     end
 
-    W0_num = 4 * W0_num * mi
-    print_mpi.print_root(state.proc_idx, "  " .. group.name .. " particles: ", pk - pk_start, "\n")
-    print_mpi.print_root(state.proc_idx, "  " .. group.name .. " W0_num:     ", W0_num, "\n")
+    W0_num = 0.5 * W0_num * mi
+    print_mpi.print_root(state.proc_idx, "\n")
+    row(state.proc_idx, group.name .. " particles", pk - pk_start)
+    row(state.proc_idx, group.name .. " W0_num", W0_num)
     return pk, W0_num
 end
 
@@ -619,12 +790,14 @@ local function place_ellipsoid_shells(state, group, pk_start)
     local random_phase = group.shell_random_phase_enabled
     if random_phase == nil then random_phase = true end
 
-    local pk     = pk_start
-    local W0_num = 0.0
-    local r1     = r0
+    local pk        = pk_start
+    local W0_num    = 0.0
+    local r1        = r0
+    local next_dot  = pk_start + DOT_STEP
+    print_mpi.print_root(state.proc_idx, string.format("  %-22s ", group.name))
 
-    pic_particle_groups:create_group(group.name, 1.0, 1.0, Diagnostics.save_grid_values)
-    local group_id = pic_particle_groups:get_group(group.name).id
+    local group_id = create_engine_group(group)
+    local kick = thermal_kick(group)
 
     while pk - pk_start < jmc and r1 > 0.0 do
         local x = s8
@@ -684,9 +857,14 @@ local function place_ellipsoid_shells(state, group, pk_start)
                 for _ = 1, 2 do
                     if (pk - pk_start) >= jmc then break end
                     local vx, vy, vz = velocity_at(s11, s22, s5)
-                    pic_particles:set(pk, group_id, gx + s11, gy + s22, gz + s5, vx, vy, vz, ni)
+                    local kx, ky, kz = kick(vx, vy, vz)
+                    pic_particles:set(pk, group_id, gx + s11, gy + s22, gz + s5, kx, ky, kz, ni)
                     W0_num = W0_num + 0.5 * (vx*vx + vy*vy + vz*vz) * ni
                     pk = pk + 1
+                    if pk >= next_dot then
+                        print_mpi.print_root(state.proc_idx, ".")
+                        next_dot = next_dot + DOT_STEP
+                    end
                     s11, s22, s5 = -s11, -s22, -s5
                 end
             end
@@ -699,8 +877,9 @@ local function place_ellipsoid_shells(state, group, pk_start)
     end
 
     W0_num = W0_num * mi
-    print_mpi.print_root(state.proc_idx, "  " .. group.name .. " particles: ", pk - pk_start, "\n")
-    print_mpi.print_root(state.proc_idx, "  " .. group.name .. " W0_num:     ", W0_num, "\n")
+    print_mpi.print_root(state.proc_idx, "\n")
+    row(state.proc_idx, group.name .. " particles", pk - pk_start)
+    row(state.proc_idx, group.name .. " W0_num", W0_num)
     return pk, W0_num
 end
 
@@ -728,15 +907,17 @@ local function place_uniform_lattice(state, group, origin, exclude_regions, pk_s
 
     local jitter_dist = 0.5 * macro_dist
     local pk          = pk_start
+    local next_dot    = pk_start + DOT_STEP
+    print_mpi.print_root(state.proc_idx, string.format("  %-22s ", group.name))
 
     local first_x, sites_x, jx_origin = P.axis_lattice(origin.x, length_x, bw_x, macro_dist)
     local first_y, sites_y, jy_origin = P.axis_lattice(origin.y, length_y, bw_y, macro_dist)
     local first_z, sites_z, jz_origin = P.axis_lattice(origin.z, length_z, bw_z, macro_dist)
 
-    pic_particle_groups:create_group(group.name, 1.0, 1.0, Diagnostics.save_grid_values)
+    local group_id = create_engine_group(group)
     pic_particle_groups:set_boundary_kind(group.name, BoundaryKind.FlowBackground)
-    local group_id = pic_particle_groups:get_group(group.name).id
     local vx, vy, vz = group.vx, group.vy, group.vz
+    local kick = thermal_kick(group)
 
     local marker_z0    = group.name .. "_nominal_z=0"
     local marker_z0_x0 = group.name .. "_nominal_z=0_x=0"
@@ -779,14 +960,66 @@ local function place_uniform_lattice(state, group, origin, exclude_regions, pk_s
                 if jx == jx_origin then pic_marker_particles:add(marker_z0_x0, pk) end
             end
 
-            pic_particles:set(pk, group_id, x, y, z, vx, vy, vz, ni)
+            local kx, ky, kz = kick(vx, vy, vz)
+            pic_particles:set(pk, group_id, x, y, z, kx, ky, kz, ni)
             pk = pk + 1
+            if pk >= next_dot then
+                print_mpi.print_root(state.proc_idx, ".")
+                next_dot = next_dot + DOT_STEP
+            end
         end
     end
     end
     end
 
-    print_mpi.print_root(state.proc_idx, "  " .. group.name .. " particles: ", pk - pk_start, "\n")
+    print_mpi.print_root(state.proc_idx, "\n")
+    row(state.proc_idx, group.name .. " particles", pk - pk_start)
+    return pk
+end
+
+-- Fast path for jitter_enabled = false backgrounds: the loop above, ported to
+-- C++ (src/particles/particle_placement.cpp) to remove both the Lua
+-- interpreter cost and the per-particle Lua/C++ boundary crossing, which
+-- dominate particle-init time on a large box (macro_on_step^3 lattice points
+-- per cell). P.init falls back to place_uniform_lattice itself whenever
+-- jitter is on: the jitter draws from Lua's generator, seeded from the case's
+-- seed in sim_core.lua, and the engine's C++ generator is a different one that
+-- would produce a different sequence from the same number, so porting it would
+-- be a behavior change and not a neutral speedup. It also accounts for none of
+-- the cost this exists to remove.
+--
+-- No progress dots here, unlike place_uniform_lattice above: those exist only
+-- because a multi-minute Lua loop reads as a hang, and this loop no longer
+-- takes minutes.
+local function place_uniform_lattice_native(state, group, origin, exclude_regions, pk_start)
+    local excl = ExclusionRegions.new()
+    for _, s in ipairs(exclude_regions) do
+        if s.geometry == "cone" then
+            excl:add_cone(s.x, s.y, s.z, s.axis, s.half, s.s1, s.s2, s.tip)
+        else
+            excl:add_ellipsoid(s.x, s.y, s.z, s.Rx, s.Ry, s.Rz)
+        end
+    end
+
+    -- Z and A travel with the call for the same reason create_engine_group
+    -- carries them: the C++ port registers the group itself, and registering
+    -- it as a proton would pin the pusher to a proton whatever the case asked
+    -- for -- silently, since every scale in the log would still describe the
+    -- requested ion.
+    local mass_mp = engine_mass_mp(group)
+
+    local pk = pic_place_background_lattice(
+        group.name, group.Z, mass_mp,
+        origin.x, origin.y, origin.z,
+        state.length_x, state.length_y, state.length_z,
+        group.particle_boundary_width_x, group.particle_boundary_width_y, group.particle_boundary_width_z,
+        group.macro_dist, group.ni,
+        group.vx, group.vy, group.vz,
+        excl, pk_start)
+
+    verify_engine_group(group, mass_mp)
+
+    row(state.proc_idx, group.name .. " particles", pk - pk_start)
     return pk
 end
 
@@ -799,7 +1032,9 @@ end
 -- bit -- see cone_scale -- so the collimated jet needs no branch of its own.
 -- ============================================================================
 local function place_cone(state, group, pk_start)
-    local pk = pk_start
+    local pk        = pk_start
+    local next_dot  = pk_start + DOT_STEP
+    print_mpi.print_root(state.proc_idx, string.format("  %-22s ", group.name))
     local gx, gy, gz = group.x, group.y, group.z
     local config  = group.config
     local axis    = config.axis
@@ -834,8 +1069,8 @@ local function place_cone(state, group, pk_start)
         apex_len = 2.0 * half / (tip - 1.0)
     end
 
-    pic_particle_groups:create_group(group.name, 1.0, 1.0, Diagnostics.save_grid_values)
-    local group_id = pic_particle_groups:get_group(group.name).id
+    local group_id = create_engine_group(group)
+    local kick = thermal_kick(group)
 
     iterate_cone(half, s1, s2, tip, group.macro_dist, axis, function(dx, dy, dz, a, t1, t2, f)
         local va, vt1, vt2
@@ -852,11 +1087,17 @@ local function place_cone(state, group, pk_start)
         if letter == "x" then     vx, vy, vz = vs, vt1, vt2
         elseif letter == "y" then vx, vy, vz = vt1, vs, vt2
         else                      vx, vy, vz = vt1, vt2, vs end
+        vx, vy, vz = kick(vx, vy, vz)
         pic_particles:set(pk, group_id, gx + dx, gy + dy, gz + dz, vx, vy, vz, ni)
         pk = pk + 1
+        if pk >= next_dot then
+            print_mpi.print_root(state.proc_idx, ".")
+            next_dot = next_dot + DOT_STEP
+        end
     end)
 
-    print_mpi.print_root(state.proc_idx, "  " .. group.name .. " particles: ", pk - pk_start, "\n")
+    print_mpi.print_root(state.proc_idx, "\n")
+    row(state.proc_idx, group.name .. " particles", pk - pk_start)
     return pk
 end
 
@@ -900,7 +1141,7 @@ function P.init(state)
     local schema = require("state_schema")
     pic_particles.size = state.total_macro_num
 
-    print_mpi.print_root(state.proc_idx, "\nInitializing particles\n")
+    print_mpi.print_root(state.proc_idx, "\n  Initializing particles\n")
 
     local beams = schema.groups_by_role(state, "beam")
     local background   = schema.group_by_role(state, "background")
@@ -929,6 +1170,8 @@ function P.init(state)
         error("Particle count mismatch: placed " .. pk
               .. ", expected " .. state.total_macro_num)
     end
+
+    row(state.proc_idx, "total particles", pk)
 end
 
 return P

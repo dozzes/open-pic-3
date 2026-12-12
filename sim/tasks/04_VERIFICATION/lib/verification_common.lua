@@ -49,6 +49,10 @@ local function install_cylindrical_sources(params, nodes, h)
 
     function on_iteration_begin()
         if base_on_iteration_begin then base_on_iteration_begin() end
+        -- The source below creates particles, and pic_particles:add() keeps
+        -- whatever any rank hands it, so one rank has to do the creating or the
+        -- injected density comes out multiplied by the number of ranks. Same
+        -- rule and same cost as in sim/lib/groups/callbacks.lua.
         if pic_parameters.process_idx ~= 0 then return end
 
         for _, source in ipairs(sources) do
@@ -120,6 +124,16 @@ function P.run(params)
     backgr_mi   = default(params.backgr_mi, cgs.mp)
     backgr_dens = default(params.backgr_dens, 1.0)
     backgr_Z    = default(params.backgr_Z, 1.0)
+    -- Deposition weights every ion by its charge number, so what the grid holds
+    -- in NP is the charge density Z*n_i, not the ion density. Everything that
+    -- writes a grid quantity or is compared against one -- the initial load
+    -- below, the density floor, the dump scale, the boundary layers in
+    -- verification_bound_cond.lua -- goes through this one; everything that is
+    -- about the ions themselves (the Alfven speed, the cyclotron and plasma
+    -- frequencies, the macroparticle weight) keeps backgr_dens. The two differ
+    -- only when a case asks for a multiply charged background, which none did
+    -- before 2026-09-07.
+    backgr_charge_dens = backgr_dens * backgr_Z
     Bz0         = default(params.Bz0, 1.0)
 
     B0   = math.abs(Bz0)
@@ -191,7 +205,7 @@ function P.run(params)
     pic_parameters.tau = tau
     pic_parameters.time_steps = steps
     pic_parameters.save_time_steps = save_steps
-    pic_parameters.dens_cutoff = default(params.dens_cutoff, 0.1 * backgr_dens)
+    pic_parameters.dens_cutoff = default(params.dens_cutoff, 0.1 * backgr_charge_dens)
     pic_parameters.save_particle_diagnostics = default(params.save_particle_diagnostics, false)
     pic_parameters.save_all_particles = false
     pic_parameters.save_whole_grid = default(params.save_whole_grid, true)
@@ -201,18 +215,30 @@ function P.run(params)
     pic_parameters.push_method = ParticlePushAlg.Boris
     pic_parameters.scatter_method = params.scatter_alg or ScatterAlg.Standard
     pic_parameters.magnetic_field_alg = params.magnetic_field_alg or MagneticFieldAlg.FDTD
+    pic_parameters.field_time_integrator = params.field_time_integrator or FieldTimeIntegrator.MidpointPredictorCorrector
+    pic_parameters.field_substeps = default(params.field_substeps, 1)
+    pic_parameters.save_divb_diagnostics = default(params.save_divb_diagnostics, false)
+    pic_parameters.isotropic_curl_enabled = default(params.isotropic_curl_enabled, false)
+    pic_parameters.isotropic_curl_weight = default(params.isotropic_curl_weight, 1.0 / 24.0)
     pic_parameters.resistivity = default(params.resistivity, 0.0)
     pic_parameters.Spitzer_Te_ref = default(params.Spitzer_Te_ref, 1.0)
-    pic_parameters.electron_thermal_conductivity = 0.0
+    pic_parameters.electron_thermal_diffusivity = 0.0
 
     pic_parameters.L_scale = default(params.L_scale, h)
     pic_parameters.T_scale = default(params.T_scale, 1.0 / math.max(backgr_Wci, 1.0e-30))
     pic_parameters.U_scale = default(params.U_scale, math.max(V_A0, 1.0))
-    pic_parameters.N_scale = backgr_dens
+    pic_parameters.N_scale = backgr_charge_dens
     pic_parameters.E_scale = default(params.E_scale, math.max((V_A0 / c) * B0, 1.0))
     pic_parameters.B_scale = default(params.B_scale, math.max(B0, 1.0))
 
-    pic_particle_groups:create_group("backgr", 1.0, 1.0, Diagnostics.save_grid_values)
+    -- ParticleGroups stores charge and mass in proton units, and this library
+    -- already derives V_A0, backgr_Wci, backgr_Wpi -- and through them tau,
+    -- T_scale, U_scale and E_scale -- from params.backgr_mi/backgr_Z above.
+    -- Registering the group as (1,1) regardless pinned the pusher to a proton
+    -- while every scale in the log described the requested ion, and nothing
+    -- reported the disagreement. Pass what the case asked for.
+    pic_particle_groups:create_group("backgr", backgr_Z, backgr_mi / mp,
+                                     Diagnostics.save_grid_values)
     if backgr_v_abs > 0.0 then
         pic_particle_groups:set_boundary_kind("backgr", BoundaryKind.FlowBackground)
     end
@@ -312,7 +338,10 @@ function P.run(params)
         if params.density_fn then
             dens = params.density_fn(x, y, z)
         end
-        cell.NP = dens
+        -- Times the charge number, because the first deposition overwrites this
+        -- with the charge density and a preset in ion density would step down at
+        -- the first push.
+        cell.NP = dens * backgr_Z
         cell.UP = DblVector(backgr_vx, backgr_vy, backgr_vz)
         cell.UE = DblVector(backgr_vx, backgr_vy, backgr_vz)
         cell.E  = DblVector(backgr_Ex0, backgr_Ey0, backgr_Ez0)

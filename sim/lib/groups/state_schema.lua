@@ -17,6 +17,13 @@
 --
 -- Validation runs at three levels -- the top-level table, each group's identity
 -- fields, and each group's `config` -- with a schema per level below.
+--
+-- The same contract is written out in prose in sim/lib/groups/README.md, which
+-- is the place to read it from: what a field left out means, and which settings
+-- may stand together. The engine side of the parameters -- what each one does
+-- once it reaches the solver -- is docs/guides/OpenPIC_User_Guide.md, sections 4 and
+-- 5. This file is where the three of them have to agree, so a field added here
+-- belongs in both of those as well.
 
 local P = {}
 
@@ -30,6 +37,131 @@ local P = {}
 --   GROUP_SCHEMA            state.groups[i].*             -- species and sampling
 --   CONFIG_SCHEMA_*         state.groups[i].config.*      -- physical state at t=0
 --   FIELD_SCHEMA_*          state.magnetic_field.*        -- the ambient field
+--
+-- WHAT AN ENTRY SAYS ABOUT A MISSING FIELD is the difference between its three
+-- forms, and a case author reads the entry for exactly that:
+--
+--   required = true         the case must state it; leaving it out prints a
+--                           warning naming the field, and nothing is filled in.
+--   default = <value>       the case may leave it out, and validation WRITES
+--                           that value into `state` before the run. The value
+--                           is then the one the parameter log and the
+--                           applicability report carry, so what an omission
+--                           means is stated here rather than inferred.
+--   default = nil           the case may leave it out, and validation writes
+--                           NOTHING. The field stays absent, groups/sim_core.lua
+--                           forwards only the fields the case actually declared,
+--                           and the number the run uses is the engine's own
+--                           default from src/config/config.h.
+--
+-- The last form is the one to read carefully: `default = nil` is not "no
+-- default" but "the default lives in the engine", and what that engine value
+-- is depends on what the setting does.
+--
+-- A setting that TURNS A MECHANISM ON defaults to the mechanism being off:
+-- `resistivity`, `hyper_resistivity`, `kappa_friction`, `Spitzer_Te_ref` and
+-- `curl_grid_filter_strength` are 0.0, `Spitzer_Te_smooth_passes` is 0, and
+-- `kappa_vacuum_gate`, `isotropic_curl_enabled`, `ohm_face_B_isotropic_enabled`
+-- and `use_filtering` are false. So a case never has to disable what it does
+-- not mention, and hyper-resistivity in particular is a filter NO run performs
+-- unless its own deck states a positive eta4: apply_hyper_resistivity
+-- (src/core/filters.cpp) returns before touching B whenever eta4 <= 0.
+--
+-- A setting that SHAPES A MECHANISM ALREADY RUNNING defaults to a working
+-- value instead, and omitting it is a choice of that value rather than of
+-- nothing: `Spitzer_eta_floor_mult` 1e-3 and `Spitzer_eta_ceil_mult` 2.5 bound
+-- the Spitzer resistivity once thermal electrons ask for one,
+-- `isotropic_curl_weight` is 1/24 and `curl_grid_filter_passes` is 1 once their
+-- own switches are on, `random_seed` is 42 and `save_particle_diagnostics` is
+-- true. The engine's header, src/config/config.h, is where each of these is
+-- written down together with why it holds that value.
+--
+-- WHICH SETTINGS MAY STAND TOGETHER is the other half of what an entry does
+-- not say, because a field is legal on its own and still meaningless beside
+-- the one above it. The engine decides that in one place -- Parameters::is_valid,
+-- src/config/config.cpp -- and it answers in three different ways, so a case
+-- author should know which answer to expect before the run starts.
+--
+-- REFUSED, the run does not start:
+--   * A negative `resistivity`, `hyper_resistivity`,
+--     `electron_thermal_diffusivity`, `kappa_friction` or `Spitzer_Te_ref`,
+--     and likewise a negative floor or ceiling multiplier. Zero is how each of
+--     them is switched off; below zero the term does not weaken but reverses,
+--     and it reverses fastest at the scale it exists to damp.
+--   * `kappa_friction` without the field scale it is measured against. The
+--     closure is the product of the two, so the engine refuses one without the
+--     other; a case never writes the field scale itself, and
+--     groups/sim_core.lua sends the ambient field alongside -- which is why a
+--     positive friction in a case with no ambient field is refused there, one
+--     level earlier, with the reason named.
+--   * `isotropic_curl_enabled` together with `curl_grid_filter_strength`. They
+--     are two different operators -- one smooths each difference ACROSS its own
+--     axis, the other smooths the field ALONG every axis -- and composing them
+--     is not implemented, so the pair is refused rather than silently resolved
+--     into whichever ran.
+--   * `isotropic_curl_enabled` with the spectral field solver, which has no
+--     stencil for it to reshape. The flag would be logged and then ignored.
+--   * `curl_grid_filter_strength` outside [0, 1]: past 1 the grid-scale part of
+--     the field reaches the difference with its sign flipped rather than
+--     removed, which is a different experiment from the one such a value is set
+--     to run.
+--   * A positive `curl_grid_filter_strength` with no passes left to apply it
+--     in, and the mirror case -- `curl_grid_filter_sites` naming a single curl,
+--     or `curl_grid_filter_compensated` asking for a compensation sweep, while
+--     the filter itself is off. Each would describe in the log a shaping of an
+--     operator that never ran.
+--
+-- WARNED AND IGNORED, the run starts and the setting does nothing:
+--   * `isotropic_curl_weight` with its switch off, and
+--     `curl_grid_filter_passes` with the strength at zero. Both are shape
+--     parameters of a mechanism that is not running, so a scan over either
+--     would compute the same point twice under two names.
+--   * `Spitzer_eta_floor_mult`, `Spitzer_eta_ceil_mult` and
+--     `Spitzer_Te_smooth_passes` with cold electrons or kappa friction: neither
+--     closure evaluates the temperature-dependent eta law they modify.
+--   * `kappa_vacuum_gate` without kappa friction: there is no closure to gate.
+--
+-- COUPLED, with warnings where the coupling changes the resolved eta and a
+-- `Resistivity, as the run resolves it` block in the configuration dump:
+--   * The kappa friction REPLACES the temperature-dependent law rather than
+--     joining it: eta follows the local density alone, with no temperature
+--     feedback, and the floor and ceiling -- being multiples of the declared
+--     resistivity -- do not enter that mode. Only the stability wall still
+--     binds it.
+--   * `eta_constant` overrides the reference temperature outright, since that
+--     is the engine's own switch for the law (groups/sim_core.lua sends zero).
+--     The temperature itself is derived by the closure and is not a field of
+--     this schema, so there is nothing for a case to state twice.
+--   * The floor is applied BEFORE the ceiling, so a floor standing at or above
+--     the ceiling leaves every cell at the ceiling: eta comes out uniform and
+--     the run measures a constant resistivity at that ceiling, whatever
+--     the case is named. The configuration dump resolves this and prints what
+--     eta actually is, which is what to read before trusting a case name.
+--   * The ceiling is the SMALLER of the declared multiple and the stability
+--     wall, and that wall is written against the FIELD step. So raising the
+--     multiple alone can change nothing, while `field_substeps` moves the wall
+--     out without any resistivity setting being touched.
+--   * `Spitzer_Te_smooth_passes` smooths the temperature the eta law reads, so
+--     it means nothing to cold electrons or to the kappa mode, neither of which
+--     evaluates that law.
+--   * `kappa_vacuum_gate` is measured against the density floor, and with the
+--     floor at zero the gate returns unity in every cell -- it is inert rather
+--     than refused. It also presumes the kappa closure: with the friction off
+--     there is nothing for it to confine.
+--   * A positive reference temperature does a second thing besides scaling eta:
+--     it pins the electron temperature in cells at the density floor and holds
+--     the heat solver back there. Switching the law off with `eta_constant`
+--     removes that pin as well.
+--
+-- For the ordinary Ohm solver, `hyper_resistivity` is a damping of B
+-- applied once per ion step after the corrector, outside the curls entirely, so
+-- it combines with either curl modification and with either field solver, and
+-- its own stability limit is written against the ion step rather than the field
+-- substep. The experimental edge-adjoint/pair operators and the synchronized
+-- `save_energy_budget` ledger require hyper_resistivity=0, as well as cold
+-- eta=kappa=chi=0, serial Boris, ordinary unfiltered FDTD and
+-- MidpointPredictorCorrector. Their native guards remain authoritative;
+-- measuring W_hyper_delta does not extend the ledger's supported models.
 --
 -- Identity is ONE table: which ion species a population consists of and how it
 -- is sampled by macroparticles is asked in the same words of a beam and of the
@@ -52,26 +184,46 @@ local P = {}
 -- thing: nothing reads it, so whatever the case meant by it does not happen,
 -- and the run that follows answers a question nobody asked. Those are collected
 -- from all three levels and raised together at the end of P.validate.
+--
+-- An entry may also carry `derive_input = true`, which marks a field
+-- physics.derive_scales() BUILDS THE SCALES FROM. Those are settled the moment
+-- the scales are derived: h, tau and everything weighed against them describe
+-- the values that were in the table at that point, so a case that changes one
+-- afterwards runs one number and logs another. physics.check_post_derive_writes
+-- refuses that, and the case states the field before the call instead. Every
+-- other field stays writable until the run starts -- the duration, the mesh, a
+-- resistivity, a diagnostic setting -- because the derivation does not read
+-- them. For a field holding a table, `groups` and `magnetic_field`, what is
+-- fixed is which table it is; the contents are the case's own to fill in before
+-- the derivation, and mutating them after it is beyond what this can see.
 
 -- Top-level scenario fields: everything that describes the run as a whole
 -- rather than one particle population (see the group schemas below).
 P.SCHEMA = {
     { name = "case_name",              required = true },
-    { name = "groups",                 required = true },
+    { name = "groups",                 required = true, derive_input = true },
 
     -- The ambient magnetic field, as its own block -- see P.FIELD_SCHEMA_*.
-    { name = "magnetic_field",         required = true },
+    { name = "magnetic_field",         required = true, derive_input = true },
 
-    { name = "magnetic_field_alg",     required = true },
+    { name = "magnetic_field_alg",     required = true, derive_input = true },
 
     -- Which electron closure the run uses -- see the block comment below.
-    { name = "electrons",              required = true },
+    { name = "electrons",              required = true, derive_input = true },
+    -- Te [eV] of electrons = "isothermal"; read by no other closure.
+    { name = "electron_temperature_eV", default = nil },
+
+    -- Explicit closure format. These tables are revalidated after case wrappers
+    -- finish; legacy scalar knobs remain accepted only without this format.
+    { name = "resistive_closure",              default = nil },
+    { name = "rarefied_thermal_profile",       default = nil },
+    { name = "case_contract",                  default = nil },
 
     -- THE GRID STEP, stated in exactly one of three ways -- see the block
     -- comment below.
-    { name = "h",                             default = nil },
-    { name = "h_over_di",                     default = nil },
-    { name = "h_over_RL",                     default = nil },
+    { name = "h",                             default = nil, derive_input = true },
+    { name = "h_over_di",                     default = nil, derive_input = true },
+    { name = "h_over_RL",                     default = nil, derive_input = true },
 
     -- HOW LONG THE RUN LASTS, and the mesh for the cases that state one -- see
     -- the block comment below. The duration is required, but checked in
@@ -83,9 +235,61 @@ P.SCHEMA = {
     { name = "nodes_y",                       default = nil },
     { name = "nodes_z",                       default = nil },
 
-    { name = "pstd_quick_test_steps",         default = nil },
+    -- A CAP ON THE STEP COUNT, an integer or nil: the run computes
+    -- min(duration/tau, max_time_steps) steps. The duration states the physics;
+    -- this states a test -- a smoke run of an MPI deck, a two-branch RNG
+    -- comparison, a PSTD sanity check -- where the point is the machinery, not
+    -- the plasma. A physics case leaves it nil. (OPENPIC_MAX_STEPS states the
+    -- same cap from the environment, without editing the deck.)
+    { name = "max_time_steps",                default = nil },
 
-    { name = "tau_factor",                    default = 0.2 },
+    { name = "tau_factor",                    default = 0.2, derive_input = true },
+
+    -- HOW MANY PIECES THE FIELD ADVANCE IS CUT INTO within one ion step, an
+    -- integer >= 1 or the string "auto". The particles and the field are not
+    -- limited by the same thing: the particles need a step short enough to
+    -- cross less than a cell and to resolve a gyration, while the field also
+    -- carries whistlers, whose frequency grows as k^2, so its own limit falls
+    -- as h^2 * n / B and can land far below the ion one wherever the field is
+    -- strong or the plasma is rarefied. Making the whole step short enough for
+    -- the whistlers then pays for a grid property with particle pushes, which
+    -- are the expensive part of a step.
+    --
+    -- With N > 1 each half step is advanced in N pieces of tau/(2N), with the
+    -- electron velocity and E recomputed between the pieces and the ion moments
+    -- held fixed, so the ions still see one field per step. The whistler branch
+    -- has no threshold to stay under -- the operator is skew, so it amplifies at
+    -- every step and what the step buys is a growth RATE, one that falls in
+    -- proportion to the step -- and so N substeps cut whistler-driven growth by
+    -- a factor N. The cost is N grid sweeps and N boundary-condition passes,
+    -- not N particle pushes.
+    --
+    -- "auto" asks for the smallest N that takes the whistler limit out of the
+    -- ion step entirely, i.e. leaves tau set by the flow CFL and the gyration.
+    -- The default 1 is the scheme as it was before subcycling existed.
+    --
+    -- It has to be stated before the scales are derived, and the marker below is
+    -- what holds the case to that: the count divides tau, so it decides both the
+    -- ion step and the field step, and every stability margin the log prints is
+    -- weighed against the pair. Named after the derivation, it would reach the
+    -- engine and nothing else -- the run would advance the field in pieces its
+    -- own checks knew nothing about.
+    { name = "field_substeps",                default = 1, derive_input = true },
+    -- Which method takes ONE of those pieces: FieldTimeIntegrator's
+    -- MidpointPredictorCorrector (nil leaves the engine's default) or SSPRK3.
+    -- It is not a derive input, and deliberately so: physics.lua sizes tau and
+    -- the substep count without consulting it, so the two integrators can be
+    -- compared at an identical tau and tau_field, which is the only thing that
+    -- makes such a pair a control. See docs/model/OpenPIC_Model_and_Algorithm.md 5.4
+    -- for what each does and for the whistler margin SSPRK3 needs (2/pi).
+    { name = "field_time_integrator",         default = nil },
+    { name = "save_divb_diagnostics",         default = false },
+    { name = "save_energy_budget",            default = false },
+    -- The flow background deposited again turned by 22.5, 45 and 67.5 degrees
+    -- about the first beam axis, written under ./observer_turns beside the z
+    -- planes; tools/observer_split.py separates from them the part of the
+    -- wall m=4 locked to the grid. Diagnostic only, the run is unchanged.
+    { name = "save_observer_turns",           default = false },
     { name = "scatter_alg",                   default = nil },
     -- WHAT A SAVE STEP WRITES, planes and the levels they are cut at -- see the
     -- block comment below.
@@ -112,24 +316,225 @@ P.SCHEMA = {
     -- 1/n divisions bound it from below, growing without limit as it falls.
     { name = "density_floor",                 default = 0.3 },
 
+    -- WHICH RULE PUTS THAT FLOOR WHERE IT IS. The fraction above is one of two
+    -- answers and they are mutually exclusive: the engine runs whichever this
+    -- field names, and the other one's arithmetic never happens.
+    --
+    -- "min_density", the default, floors every cell at the single number
+    -- `density_floor` states. It is a constant of the run, known before the run
+    -- starts, and it is what every completed series was measured with.
+    --
+    -- "local_cfl" works the floor out per cell from the field that cell holds:
+    --
+    --     n_min = 1.5 * B^2 * (tau_field/2)^2 / (4*pi*h^2*m_i),
+    --
+    -- which is the Alfven Courant condition v_A * tau_field/2 <= h/sqrt(1.5)
+    -- rearranged into a density. A cell is floored exactly when its own Alfven
+    -- speed would carry a signal further than the mesh can follow in half a
+    -- field step, so the floor rises as B compresses instead of standing still
+    -- while it does. That is the failure the "B/B0 at density floor" line of
+    -- the applicability block counts down to under a stated floor: a
+    -- diamagnetic cavity wall reaching four times B0 over a cell pinned at 0.3
+    -- of the background carries the run past a limit the stated floor knows
+    -- nothing about. m_i there is the heaviest group's mass and the density
+    -- compared against it is the electron one, so in a plasma of mixed masses
+    -- the rearrangement is approximate.
+    --
+    -- What the second rule costs. The floor stops being one number that can be
+    -- printed: `density_floor` no longer describes the emptiest computed cell,
+    -- although it still sets dens_cutoff, which the resistivity, the heat
+    -- solver's C_e and the kappa gate go on clamping with. And what is guarded
+    -- is the Alfven condition alone -- on a mesh that resolves c/w_pi the
+    -- whistler branch is the faster one and this floor does not bound it. Check
+    -- 1 of the applicability block is what separates the two: in the coarse
+    -- regime it reports "whistlers cut off, Alfven CFL" and this rule is then
+    -- the whole limit; in the resolving regime it is half of it.
+    --
+    -- No completed series ran with anything but the default, so a case that
+    -- changes it is not comparable with them on any density-dependent quantity.
+    { name = "density_floor_rule",            default = "min_density" },
+
+    -- WHAT THE SOLVER DOES IN A CELL THAT HAS REACHED THAT FLOOR. Two readings
+    -- of such a cell are possible and a run has to pick one.
+    --
+    -- true, the default, freezes it: E is set to zero on every face the cell
+    -- touches, and since Faraday advances B by -c*curl(E), the magnetic field
+    -- inside stops moving. The reading behind that is that a cell whose density
+    -- was assigned rather than measured carries nothing the hybrid equations
+    -- can be run on, so running them would be inventing a field.
+    --
+    -- false runs Ohm's law there as it does anywhere else, on the floored
+    -- density. The floor then does the work a floor is for: it bounds the
+    -- electron velocity Ue = Ui - c*curl(B)/(4*pi*e*n) from above rather than
+    -- switching the field off, which is what Amano, Higashimori & Shirakawa
+    -- (J. Comput. Phys. 275, 2014) put in place of an on/off test.
+    --
+    -- What decides between them is what the emptied region IS. Freezing is
+    -- right where there is no plasma at all -- inside a body, which is marked
+    -- separately and stays frozen whichever way this is set. It is wrong for a
+    -- cavity a magnetic piston has swept out: that is rarefied plasma, and its
+    -- field should be free to be expelled along with it. Pinning it at the
+    -- value it started with while the shell outside compresses builds a rim,
+    -- one cell thick, across which E jumps to zero, and Faraday turns that jump
+    -- into dB/dt ~ c*E/h. There is no tau in that expression, so no field step
+    -- is short enough to help; a run that fails at the same physical time
+    -- however finely the field is stepped is failing on this and not on the
+    -- step.
+    --
+    -- Every completed series ran at the default, so a case that changes it is
+    -- no longer comparable with them.
+    { name = "freeze_empty_cell_field",       default = true },
+
     { name = "Spitzer_eta_floor_mult",        default = nil },
-    { name = "Spitzer_Te_ref",                default = nil },
+    { name = "Spitzer_eta_ceil_mult",         default = nil },
+    { name = "Spitzer_Te_smooth_passes",      default = nil },
+    -- Whether eta stays at the declared `resistivity`, instead of following the
+    -- electron temperature. The law the engine runs is
+    -- eta = resistivity * (Te_ref/Te)^1.5, and its reference temperature is set
+    -- by the closure (physics.derive_scales), not by the case: rescaling
+    -- Te_ref^1.5 is the same statement as rescaling `resistivity`, so a
+    -- user-facing Te_ref would be a second name for a parameter the case
+    -- already has. The one independent choice left is whether the law runs at
+    -- all; true switches it off, nil/false leaves it in force.
+    { name = "eta_constant",                  default = nil },
+
+    -- WHICH SPATIAL FORM OF OHM'S LAW THE RUN USES. One value, not a set of
+    -- booleans a case had to keep consistent:
+    --
+    --   OhmLaw.Standard    the production operator, and what every completed
+    --                      series before 2026-09 ran. Its motional term reads
+    --                      B through a two-point average along ONE axis, and
+    --                      that single direction is the order-h^2 four-fold
+    --                      seed the causal study traced.
+    --   OhmLaw.AdjointA2   mutually adjoint face/edge transfers, so the spatial
+    --                      work sum((Jdep-Jcurl)*E) is zero before boundary
+    --                      callbacks. A spatial identity, not a time-discrete
+    --                      energy guarantee.
+    --   OhmLaw.Pair        AdjointA2 plus the symmetric pair midpoint: the two
+    --                      coupled current components read one shared density
+    --                      and magnetic field between them, so their work on
+    --                      each other cancels in exact arithmetic; floating-
+    --                      point evaluation leaves roundoff in the work sum.
+    --
+    -- Standard remains the default. The other two are the causal
+    -- experiment of series 40-43 and neither may become the default before the
+    -- spatial convergence says which one a refined grid agrees with. Both
+    -- replace only the motional term: the pressure and resistive terms, and the
+    -- heat the latter hands the electrons, are Standard's, and the current is
+    -- formed with the curl the case chose (plain, isotropic or filtered). The
+    -- one refusal left is `ohm_face_B_isotropic_enabled`, which smooths a face
+    -- average of B that neither of them takes. The work identity covers the
+    -- motional term only; the energy ledgers keep their own, narrower list.
+    { name = "ohm_law",                       default = nil },
+
+    -- EXPERIMENTAL OHM VARIANTS. Retain the distinct operators and their
+    -- controls for reproducibility. Their presence in the interface does not
+    -- establish accuracy for other initial conditions or resolved scales.
+    --
+    -- The first two are variants OF `OhmLaw.AdjointA2`: Standard has no paired
+    -- stencil for either to reshape, and Pair is by definition the plain A2
+    -- stencil plus the midpoint, so under any other law each would describe an
+    -- operator that did not run. They also exclude each other.
+    --
+    -- Order of the paired face/edge interpolation -- 2 or 4, and NOT the order
+    -- of the Yee curl. Order 4 has negative interpolation weights; in the
+    -- sharp initial condition of series 39 it multiplied initial electric
+    -- m=4 by 11.14. That result does not exclude its use on smooth profiles.
+    { name = "ohm_experimental_interpolation_order", default = 2 },
+    -- Symmetric face-density normalization around the paired A2 stencil.
+    -- Tested in short initial and frozen late-profile controls; those do not
+    -- establish improvement over a full cavity evolution. See
+    -- docs/q4/results/Q4_Initial_Electric_Seed_2026-09-17.md.
+    { name = "ohm_experimental_density_split", default = false },
+    -- Q* Pair4 Q; periodic bits x=1,y=2,z=4. Unset axes use zero padding.
+    { name = "ohm_experimental_spectral_correction", default = false },
+    { name = "ohm_experimental_compatible_curl", default = false },
+    { name = "ohm_spectral_periodic_axes", default = 0 },
+    -- The third one stands apart from the two above: it is a competing remedy
+    -- to the laws rather than a variant of one. A transverse pass over the
+    -- magnetic field that the motional term reads at a face, which makes the
+    -- leading interpolation remainder isotropic in the relevant coordinate
+    -- plane for smooth fields. This is not isotropy of the full PIC scheme.
+    -- It reshapes the same interpolation the
+    -- non-standard laws replace, so it works only under `OhmLaw.Standard` and
+    -- the other two refuse it. Its name is the one the main working copy uses
+    -- for the same field, and it is deliberately left unchanged there.
+    { name = "ohm_face_B_isotropic_enabled",  default = nil },
+
+    -- THE CURL. A setting of its own, asked separately from the law and from
+    -- the filter below, so that what the curl accounts for can be measured
+    -- without changing either of them.
     { name = "isotropic_curl_enabled",        default = nil },
     -- The transverse smoothing weight g of that curl. Only the engine default,
     -- 1/24, cancels the anisotropic term; a case names another value to scan
     -- how much of what it sees is the solver's anisotropy. Ignored unless
     -- isotropic_curl_enabled is true, since g = 0 is that flag off.
     { name = "isotropic_curl_weight",         default = nil },
+
+    -- THE FILTER. Its own setting again, stated as a strength, the curls it
+    -- is in force for, and a number of passes, so that each of the three can
+    -- be varied without disturbing the other two or the two settings above.
+    -- The other curl modification, and the opposite idea: the differences stay
+    -- the plain Yee ones and what changes is what they are taken of -- a copy of
+    -- the field smoothed along every axis, so that the operator stops seeing
+    -- cell-scale structure. The strength is the blend of the (1,2,1)/4 kernel
+    -- into the identity: 0 is the untouched solver, 1 makes a corrugation one
+    -- cell wide produce no force at all. The field in the grid is not altered,
+    -- and the two curl modifications cannot be combined.
+    { name = "curl_grid_filter_strength",     default = nil },
+    { name = "curl_grid_filter_passes",       default = nil },
+    -- Which of the solver's curls the two settings above are in force for, as a
+    -- `CurlFilterSites` value. Omitting it -- what every physics case does --
+    -- leaves the filter in every curl, which is what it has meant since it was
+    -- written. The single-curl values `Faraday` and `Ohm` exist for one
+    -- experiment: they separate the two paths by which cell-scale structure can
+    -- reach the front, the one through the advance of B and the one through the
+    -- electron velocity, and answer whether either alone accounts for the mode.
+    { name = "curl_grid_filter_sites",        default = nil },
+    -- Whether each smoothing pass is followed by its compensation sweep. The
+    -- pass alone attenuates far past the cell it is aimed at -- a wave eight
+    -- cells long keeps 0.854 of its amplitude, and the front's own ramp is
+    -- thinner than that -- so the front comes out wider than it should. The
+    -- sweep is the same kernel at the opposite weight: it restores those scales
+    -- (0.979 at eight cells) and leaves the cell-scale null exactly where it
+    -- was. Omitting it reproduces the runs that established the suppression.
+    { name = "curl_grid_filter_compensated",  default = nil },
+    -- The friction coefficient itself, and the only number the kappa closure
+    -- takes from the case. The field scale that stands beside it in
+    -- eta = kappa*B_ref/(c*e*n_e) is deliberately NOT a field here: it is the
+    -- ambient field, which P.ambient_field already answers for every shape, and
+    -- groups/sim_core.lua sends it from there. Stating it a second time is what
+    -- this list used to allow, and since only the product kappa*B_ref ever
+    -- reaches a formula, the second statement was never a second degree of
+    -- freedom -- only a hand-written copy of B0 that nothing checked, so that a
+    -- case which changed its field and forgot the copy kept eta on the old
+    -- scale with nothing in the log to say so.
     { name = "kappa_friction",                default = nil },
-    { name = "kappa_B_ref",                   default = nil },
+    -- Confines the kappa closure to cells at the density floor. The closure
+    -- damps the grid whistler at any density, but the energy it takes goes where
+    -- the current is, which is the dense wall of the cavity rather than the
+    -- emptied cavity it was turned on for; on the KI-1 super-jet case that came
+    -- to 39% of the plume's energy. See kappa_vacuum_gate in src/config/config.h
+    -- for the gate's shape and why it is centred above the floor.
+    { name = "kappa_vacuum_gate",             default = nil },
+    -- eta4 of the induction filter dB/dt = -(eta4*c^2/4pi)*Lap^2(B), applied
+    -- once per ion step after the B corrector. Off unless the case states it:
+    -- the engine's value is zero and the filter returns at zero, so the decks
+    -- that use it size it on the cell themselves, as
+    -- d4 * 4*pi*h^4 / (c^2*tau) with d4 of order 0.01. It is not a term of
+    -- Ohm's law and no particle is pushed by it -- see src/config/config.h for
+    -- the measurement that settled that.
     { name = "hyper_resistivity",             default = nil },
     { name = "resistivity",                   default = nil },
     { name = "random_seed",                   default = nil },
     { name = "verbosity_level",               default = nil },
+    -- Smoothing of the accumulated moments (density and current) every tenth
+    -- step, the engine's filter_sources. Off by default; one exclusion-test
+    -- case turns it on to ask whether the m=4 mode survives it.
+    { name = "use_filtering",                 default = nil },
     { name = "save_particle_diagnostics",     default = nil },
     { name = "save_time_steps",               default = 10 },
-    { name = "electron_thermal_conductivity", default = nil },
-    { name = "__is_state_table",              default = nil },
+    { name = "electron_thermal_diffusivity", default = nil },
 }
 
 -- THE ELECTRONS are a massless fluid rather than a particle group, so the case
@@ -140,10 +545,14 @@ P.SCHEMA = {
 --                          is then advanced by the ion motion alone
 --   electrons = "thermal"  a 1 eV electron fluid with the Spitzer resistivity
 --                          and the electron pressure gradient that go with it
+--   electrons = "isothermal"  Te = electron_temperature_eV everywhere for the
+--                          whole run (Hybrid-VPIC's eos_gamma = 1): the pressure
+--                          gradient k_B Te grad n, no energy equation, and only
+--                          the resistivity the case states
 --
 -- A run always has electrons and always needs a closure for them, so this is a
 -- choice OF a model rather than the switching on of a feature. Whether the
--- thermal knobs below (electron_thermal_conductivity, Spitzer_*,
+-- thermal knobs below (electron_thermal_diffusivity, Spitzer_*,
 -- hyper_resistivity, kappa_*) mean anything at all follows from this one word.
 --
 -- `resistivity` is deliberately NOT one of them. It is a separate term of Ohm's
@@ -332,7 +741,8 @@ local GRID_STEP_FIELDS = { "h_over_RL", "h_over_di", "h" }
 --
 -- Whatever the shape, the block states the field magnitude the derived plasma
 -- quantities are built from (V_A0, Wci, RL, Rb, the E/B normalization scales):
--- |B0| for a uniform field, B_ref for a dipole.
+-- |B0| for a uniform field, B_ref for a dipole. Coils are the exception: the
+-- field at the anchor follows from the coils themselves and is not restated.
 P.FIELD_SCHEMA_COMMON = {
     { name = "shape",            default = "uniform" },
 }
@@ -375,6 +785,17 @@ P.FIELD_SCHEMA_BY_SHAPE = {
         -- on; em_field.lua superimposes along z only, hence a scalar.
         { name = "B_ref",            required = true },
         { name = "moment",           default = 0.0 },    -- dipole moment [G*cm^3]
+    },
+    coils = {
+        -- Coaxial circular loops on the z axis through the anchor, each
+        -- { z = offset from the anchor [cm], radius = [cm], current = [A] }.
+        -- No B_ref: the field at the anchor follows from the coils (see
+        -- ambient_field below), and stating it again could only disagree.
+        { name = "coils",            required = true },
+        -- Wire radius in cells: bounds the 1/d field near a wire, and the
+        -- cells inside it are the coil (absorptive, solid). It also sets the
+        -- peak field and with it tau, which scales as this radius.
+        { name = "wire_radius_h",    default = 1 },
     },
 }
 
@@ -471,6 +892,14 @@ P.GROUP_SCHEMA = {
     -- leaves the shells phase-locked into radial spokes.
     { name = "shell_random_phase_enabled", default = nil },
 
+    -- Write this group's macroparticles (position, velocity, local B and E) to
+    -- a file on every save step, next to the grid dumps. Off by default: a
+    -- group of millions of macroparticles writes gigabytes per step. It is what
+    -- a per-particle quantity, such as the momentum a nozzle turns into thrust,
+    -- is measured from; the engine writes nothing unless
+    -- state.save_particle_diagnostics is on as well.
+    { name = "save_particles",   default = false },
+
     -- The physical state this population starts in at t = 0 -- its shape, size,
     -- content, speed, density profile. Everything above describes the species
     -- and the PIC sampling of it; everything in `config` would still mean
@@ -485,6 +914,9 @@ P.CONFIG_SCHEMA_COMMON = {
     -- region occupied, and only that: not the macroparticle packing inside it
     -- (`macro_packing`), and not where the velocities point (`motion`).
     { name = "geometry",         required = true },
+    -- Ion temperature [eV]: a Maxwellian of width sqrt(T/mi) about the group
+    -- velocity (groups/thermal.lua); a warm background is refilled through all faces.
+    { name = "temperature_eV",   default = 0.0 },
 }
 
 -- ---------------------------------------------------------------------------
@@ -713,6 +1145,27 @@ local function validate_B0(B0)
     end
 end
 
+-- A coil list is checked as hard as B0 is: a missing radius or current would
+-- otherwise surface as a NaN field in every cell, not as a named omission.
+local function validate_coils(coils)
+    if type(coils) ~= "table" or #coils == 0 then
+        error("state.magnetic_field.coils must be a non-empty list of "
+              .. "{ z = , radius = , current = }", 0)
+    end
+    for i, coil in ipairs(coils) do
+        for _, key in ipairs({ "z", "radius", "current" }) do
+            if type(coil[key]) ~= "number" then
+                error(string.format("state.magnetic_field.coils[%d].%s must be a number, got %s",
+                                    i, key, type(coil[key])), 0)
+            end
+        end
+        if coil.radius <= 0.0 then
+            error(string.format("state.magnetic_field.coils[%d].radius = %g must be positive",
+                                i, coil.radius), 0)
+        end
+    end
+end
+
 local function validate_magnetic_field(state)
     local field = state.magnetic_field
     if field == nil then return end  -- already reported by the required-field pass
@@ -734,6 +1187,7 @@ local function validate_magnetic_field(state)
     validate_against(field, shape_schema, label)
     collect_unknown(field, merged_known(P.FIELD_SCHEMA_COMMON, shape_schema), label)
     if field.shape == "uniform" and field.B0 ~= nil then validate_B0(field.B0) end
+    if field.shape == "coils" and field.coils ~= nil then validate_coils(field.coils) end
 end
 
 local KNOWN_TOP = known_set(P.SCHEMA)
@@ -789,6 +1243,90 @@ local function validate_group(group, index)
     end
 end
 
+-- The four names a deck used for Ohm's law before `ohm_law` replaced them,
+-- each paired with the field it now belongs to. A deck written against the
+-- older library states them, and every one of them is a name this schema no
+-- longer knows, so without this translation such a deck would stop on
+-- "unrecognized field" -- a message that says the deck is wrong rather than
+-- that it is old. Translating them instead keeps the runs of series 37-43
+-- reproducible from their own decks.
+local RETIRED_OHM_FIELDS = {
+    ohm_edge_adjoint_enabled     = "ohm_law",
+    ohm_pair_midpoint_enabled    = "ohm_law",
+    ohm_edge_interpolation_order = "ohm_experimental_interpolation_order",
+    ohm_edge_density_split_enabled = "ohm_experimental_density_split",
+}
+
+-- Rewrites retired fields in place. Without an explicit law, omitted legacy
+-- flags keep their old false defaults. With an explicit law, each stated flag
+-- must agree with that law; an omitted flag adds no second requirement. In
+-- particular, a lone pair=false must never silently disappear under Pair.
+local function translate_retired_ohm_fields(state)
+    local stated = {}
+    for retired in pairs(RETIRED_OHM_FIELDS) do
+        if state[retired] ~= nil then stated[#stated + 1] = retired end
+    end
+    if #stated == 0 then return end
+    table.sort(stated)
+
+    local adjoint, pair = state.ohm_edge_adjoint_enabled, state.ohm_pair_midpoint_enabled
+    for _, name in ipairs({ "ohm_edge_adjoint_enabled", "ohm_pair_midpoint_enabled",
+                            "ohm_edge_density_split_enabled" }) do
+        if state[name] ~= nil and type(state[name]) ~= "boolean" then
+            error(string.format(
+                "state.%s is the retired name of an on/off flag, so it can only be true or false; "
+                .. "this deck gives %s. Write the run as state.%s instead.",
+                name, tostring(state[name]), RETIRED_OHM_FIELDS[name]), 0)
+        end
+    end
+    local names = { [OhmLaw.Standard] = "OhmLaw.Standard", [OhmLaw.AdjointA2] = "OhmLaw.AdjointA2",
+                    [OhmLaw.Pair] = "OhmLaw.Pair" }
+    local law = state.ohm_law
+    if law ~= nil then
+        -- Do not infer a replacement for an invalid explicit law. The common
+        -- law validator below must reject it, even when legacy fields exist.
+        if names[law] == nil then return end
+        local expected = {
+            ohm_edge_adjoint_enabled = law ~= OhmLaw.Standard,
+            ohm_pair_midpoint_enabled = law == OhmLaw.Pair,
+        }
+        for _, name in ipairs({ "ohm_edge_adjoint_enabled", "ohm_pair_midpoint_enabled" }) do
+            if state[name] ~= nil and state[name] ~= expected[name] then
+                error(string.format(
+                    "This deck states Ohm's law twice and the two statements disagree: "
+                    .. "state.%s = %s, while state.ohm_law = %s requires %s. "
+                    .. "Leave one consistent specification of the operator.",
+                    name, tostring(state[name]), names[law], tostring(expected[name])), 0)
+            end
+        end
+    elseif pair and not adjoint then
+        error("This deck sets state.ohm_pair_midpoint_enabled = true together with "
+            .. "state.ohm_edge_adjoint_enabled false or omitted (its old default was false). "
+            .. "The old operator required both flags true. Write state.ohm_law = OhmLaw.Pair "
+            .. "without the retired flags if the pair operator is intended.", 0)
+    else
+        state.ohm_law = (pair and OhmLaw.Pair)
+            or (adjoint and OhmLaw.AdjointA2) or OhmLaw.Standard
+    end
+    for _, retired in ipairs({ "ohm_edge_interpolation_order", "ohm_edge_density_split_enabled" }) do
+        local current = RETIRED_OHM_FIELDS[retired]
+        if state[retired] ~= nil then
+            if state[current] ~= nil and state[current] ~= state[retired] then
+                error(string.format(
+                    "This deck states the same experimental variant twice and the two disagree: "
+                    .. "state.%s says %s, state.%s says %s. Delete the retired name.",
+                    retired, tostring(state[retired]), current, tostring(state[current])), 0)
+            end
+            state[current] = state[retired]
+        end
+    end
+    for retired in pairs(RETIRED_OHM_FIELDS) do state[retired] = nil end
+    print(string.format(
+        "NOTE: this deck names Ohm's law by its retired fields (%s). They were read as "
+        .. "state.ohm_law = %s, which is the operator the run uses and the one written to "
+        .. "lua_params.txt.", table.concat(stated, ", "), names[state.ohm_law] or "OhmLaw.Standard"))
+end
+
 -- Validates `state` in place: fills in defaults and reports every problem of
 -- one run at once, at all three levels (top-level scenario, group identity,
 -- group.config). A missing required field or a value outside its vocabulary is
@@ -797,21 +1335,124 @@ end
 function P.validate(state)
     unknown_fields = {}
 
+    require("resistive_closure").validate_input(state)
+    translate_retired_ohm_fields(state)
     validate_against(state, P.SCHEMA, "state")
     collect_unknown(state, KNOWN_TOP, "state")
     validate_magnetic_field(state)
 
-    warn_enum(state, "electrons", { "cold", "thermal" }, "state")
+    -- The law is ONE value, so what used to be eight rules over four flags is
+    -- four rules: the value is a law, each experimental variant belongs to the
+    -- law it varies, and the two variants exclude each other. The engine
+    -- repeats these in validate_ohm_edge_adjoint_parameters so a script that
+    -- writes pic_parameters directly meets them too; here they are caught
+    -- before the grid is allocated, with the state field named, and with the
+    -- reason the combination cannot be run rather than the rule alone -- a
+    -- refusal a case author cannot act on is a refusal they will work around.
+    if state.ohm_law ~= nil and state.ohm_law ~= OhmLaw.Standard
+        and state.ohm_law ~= OhmLaw.AdjointA2 and state.ohm_law ~= OhmLaw.Pair then
+        error(string.format(
+            "state.ohm_law selects which spatial form of Ohm's law the run uses, and the solver "
+            .. "has three: OhmLaw.Standard (the production operator), OhmLaw.AdjointA2 or "
+            .. "OhmLaw.Pair. This deck gives %s, which names none of them.",
+            tostring(state.ohm_law)), 0)
+    end
+    local experimental_law_ok = state.ohm_law == OhmLaw.AdjointA2
+    if state.ohm_experimental_interpolation_order ~= 2
+        and state.ohm_experimental_interpolation_order ~= 4
+        and not (state.ohm_experimental_interpolation_order == 10 and state.ohm_experimental_compatible_curl) then
+        error(string.format(
+            "state.ohm_experimental_interpolation_order selects 2 or 4 for the existing paired "
+            .. "laws; order 10 is reserved for ohm_experimental_compatible_curl. This deck asks "
+            .. "for %s, for which no stencil exists.",
+            tostring(state.ohm_experimental_interpolation_order)), 0)
+    end
+    if state.ohm_experimental_interpolation_order == 4
+        and not experimental_law_ok and state.ohm_law ~= OhmLaw.Pair then
+        error("The experimental order 4 transfer requires OhmLaw.AdjointA2 or OhmLaw.Pair. "
+            .. "For Pair it selects the fourth-order shared midpoint reconstruction. "
+            .. "Standard has no paired transfer to reweight.", 0)
+    end
+    if type(state.ohm_experimental_density_split) ~= "boolean" then
+        error(string.format(
+            "state.ohm_experimental_density_split turns the symmetric face-density normalization "
+            .. "on or off, so it can only be true or false; this deck gives %s.",
+            tostring(state.ohm_experimental_density_split)), 0)
+    end
+    if state.ohm_experimental_density_split and not experimental_law_ok then
+        error("The symmetric face-density normalization is a variant of the adjoint A2 stencil -- "
+            .. "it changes how that paired transfer divides by density -- so it can only be asked "
+            .. "for together with state.ohm_law = OhmLaw.AdjointA2. Under OhmLaw.Standard there "
+            .. "is no paired transfer to normalize, and OhmLaw.Pair already shares one density "
+            .. "between the two coupled components.", 0)
+    end
+    if state.ohm_experimental_density_split
+        and state.ohm_experimental_interpolation_order == 4 then
+        error("The symmetric face-density normalization and the order 4 interpolation both rewrite "
+            .. "the weights of the same paired transfer, and the solver has no branch that applies "
+            .. "one on top of the other, so a deck asking for both would run neither as it reads. "
+            .. "Each was measured on its own; ask for one of them.", 0)
+    end
 
+    if type(state.ohm_experimental_compatible_curl) ~= "boolean" then
+        error("state.ohm_experimental_compatible_curl must be boolean", 0)
+    end
+    if state.ohm_experimental_compatible_curl then
+        if state.ohm_law ~= OhmLaw.Pair or state.ohm_experimental_interpolation_order ~= 10
+            or state.ohm_spectral_periodic_axes ~= 7 or state.ohm_experimental_spectral_correction
+            or state.ohm_experimental_density_split then
+            error("Compatible Hall curl requires Pair/order10, all three periodic axes and no other Ohm correction", 0)
+        end
+        if state.magnetic_field_alg ~= MagneticFieldAlg.FDTD or state.electrons ~= "cold"
+            or state.isotropic_curl_enabled or (state.curl_grid_filter_strength or 0) ~= 0
+            or state.ohm_face_B_isotropic_enabled or state.use_filtering
+            or (state.resistivity or 0) ~= 0 or (state.kappa_friction or 0) ~= 0
+            or (state.hyper_resistivity or 0) ~= 0 or state.save_energy_budget then
+            error("Compatible Hall curl requires cold FDTD, zero dissipation, no filters, and the legacy energy ledger disabled", 0)
+        end
+    end
+    if type(state.ohm_experimental_spectral_correction) ~= "boolean" then
+        error("state.ohm_experimental_spectral_correction must be boolean", 0)
+    end
+    local axes = state.ohm_spectral_periodic_axes
+    if type(axes) ~= "number" or axes ~= math.floor(axes) or axes < 0 or axes > 7 then
+        error("state.ohm_spectral_periodic_axes must be an integer bit mask 0..7", 0)
+    end
+    if state.ohm_experimental_spectral_correction then
+        if state.ohm_law ~= OhmLaw.Pair or state.ohm_experimental_interpolation_order ~= 4 then
+            error("Hall spectral correction requires OhmLaw.Pair with interpolation order 4", 0)
+        end
+        if state.magnetic_field_alg ~= MagneticFieldAlg.FDTD or state.isotropic_curl_enabled
+            or (state.curl_grid_filter_strength or 0) ~= 0 or state.ohm_face_B_isotropic_enabled then
+            error("Hall spectral correction requires ordinary FDTD Yee curls and no curl/face-B filters", 0)
+        end
+    elseif axes ~= 0 and not state.ohm_experimental_compatible_curl then
+        error("state.ohm_spectral_periodic_axes requires ohm_experimental_spectral_correction", 0)
+    end
+
+    warn_enum(state, "electrons", { "cold", "thermal", "isothermal" }, "state")
+    if (state.electrons == "isothermal") ~= (state.electron_temperature_eV ~= nil) then
+        error("groups/state_schema.lua: electron_temperature_eV is stated exactly when electrons = \"isothermal\"", 0)
+    end
+    if state.electrons == "isothermal" and not (state.electron_temperature_eV > 0.0) then
+        error("groups/state_schema.lua: electron_temperature_eV must be positive", 0)
+    end
+    warn_enum(state, "density_floor_rule", { "min_density", "local_cfl" },
+              "state")
+
+    -- An error, not a warning: two of these are a contradiction (which one is
+    -- the grid?), none leaves the step unstated, and either way every derived
+    -- scale downstream is meaningless.
     local stated = {}
     for _, name in ipairs(GRID_STEP_FIELDS) do
         if state[name] ~= nil then stated[#stated + 1] = name end
     end
     if #stated ~= 1 then
-        print(string.format(
-            "WARNING: state must state the grid step exactly one way (%s), found %d: %s",
+        error(string.format(
+            "groups/state_schema.lua: state must state the grid step exactly "
+            .. "one way (%s), found %d: %s",
             table.concat(GRID_STEP_FIELDS, ", "), #stated,
-            (#stated > 0) and table.concat(stated, ", ") or "none"))
+            (#stated > 0) and table.concat(stated, ", ") or "none"), 0)
     end
 
     local groups = state.groups or {}
@@ -863,6 +1504,12 @@ function P.ambient_field(state)
         local B0 = field.B0
         return B0, math.sqrt(B0.x*B0.x + B0.y*B0.y + B0.z*B0.z)
     end
+    if field.shape == "coils" then
+        -- The field the released plasma starts in: the coils' own field at the
+        -- anchor, which lies on their common axis and so is purely axial.
+        local _, _, Bz = require("em_field").coils_field_at(field.coils, 0.0, 0.0, 0.0, 0.0)
+        return { x = 0.0, y = 0.0, z = Bz }, math.abs(Bz)
+    end
     return { x = 0.0, y = 0.0, z = field.B_ref }, math.abs(field.B_ref)
 end
 
@@ -889,6 +1536,25 @@ function P.peak_field(state)
         -- polar surface value of twice the equatorial B_ref; the ambient field
         -- adds to it at most linearly and is negligible against it.
         return 2.0 * math.abs(field.B_ref)
+    end
+    if field.shape == "coils" then
+        -- The strongest field outside the coils is on the surface of a wire
+        -- tube, and the plasma reaches it: the nozzle exists to turn the
+        -- plasma there. Sampled around every wire, eight directions each; the
+        -- other coils' contribution is included.
+        local ef = require("em_field")
+        local a = field.wire_radius_h * state.h
+        local B_peak = 0.0
+        for _, coil in ipairs(field.coils) do
+            for n = 0, 7 do
+                local phi = n * math.pi / 4.0
+                local rho = coil.radius + 1.0001 * a * math.cos(phi)
+                local z   = coil.z      + 1.0001 * a * math.sin(phi)
+                local Bx, By, Bz = ef.coils_field_at(field.coils, a, rho, 0.0, z)
+                B_peak = math.max(B_peak, math.sqrt(Bx*Bx + By*By + Bz*Bz))
+            end
+        end
+        return B_peak
     end
     local _, B0_abs = P.ambient_field(state)
     return B0_abs

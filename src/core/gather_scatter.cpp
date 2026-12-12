@@ -1,10 +1,12 @@
 #include "core/gather_scatter.h"
+#include "core/particle_mass_coupling.h"
 #include "config/config.h"
 #include "lua/use_lua.h"
 #include "io/io_utilities.h"
 #include "particles/particle_groups.h"
 #include "particles/particles.h"
 #include "core/check_particle.h"
+#include "core/field_solver.h" // face_has_plasma: which faces Ohm's law solved
 #include "lua/call_lua_function.h"
 
 #include <fmt/core.h>
@@ -59,7 +61,7 @@ void gather_edge(const Grid& grid, const DblVector& at_point, CellVectorValue va
                           nearest_grid_index(pz, h, EdgeZCentering::z())).*val).z;
         return;
     }
-    if (Config::scatter_alg() == ScatterAlg::TSC) {
+    if ((Config::scatter_alg() == ScatterAlg::TSC || Config::scatter_alg() == ScatterAlg::CompatibleQuadratic)) {
         ret_vec.x = gather_vector<EdgeXCentering>(grid, at_point, val, &DblVector::x);
         ret_vec.y = gather_vector<EdgeYCentering>(grid, at_point, val, &DblVector::y);
         ret_vec.z = gather_vector<EdgeZCentering>(grid, at_point, val, &DblVector::z);
@@ -134,7 +136,7 @@ void gather_face(const Grid& grid, const DblVector& at_point, CellVectorValue va
                           nearest_grid_index(pz, h, FaceZCentering::z())).*val).z;
         return;
     }
-    if (Config::scatter_alg() == ScatterAlg::TSC) {
+    if ((Config::scatter_alg() == ScatterAlg::TSC || Config::scatter_alg() == ScatterAlg::CompatibleQuadratic)) {
         ret_vec.x = gather_vector<FaceXCentering>(grid, at_point, val, &DblVector::x);
         ret_vec.y = gather_vector<FaceYCentering>(grid, at_point, val, &DblVector::y);
         ret_vec.z = gather_vector<FaceZCentering>(grid, at_point, val, &DblVector::z);
@@ -190,6 +192,109 @@ void gather_face(const Grid& grid, const DblVector& at_point, CellVectorValue va
     }
 }
 
+namespace {
+
+// The weight sum of gather_vector's stencil, counting only the nodes `live`
+// accepts. Deliberately a line-by-line twin of gather_vector: same three
+// branches, same node indices, same form factors. What it gathers is the
+// indicator of a live face instead of a field component, so the two are
+// guaranteed to be the numerator and denominator of one weighted average.
+template <class Centering, class Live>
+double gather_live(const Grid& grid, const DblVector& at_point, Live live)
+{
+    const double h = grid.step();
+
+    if (Config::scatter_alg() == ScatterAlg::NGP) {
+        return live(nearest_grid_index(at_point.x, h, Centering::x()),
+                    nearest_grid_index(at_point.y, h, Centering::y()),
+                    nearest_grid_index(at_point.z, h, Centering::z()))
+                   ? 1.0
+                   : 0.0;
+    }
+
+    if (Config::scatter_alg() == ScatterAlg::CompatibleQuadratic) {
+        const auto pi = static_cast<long long>(std::floor(at_point.x / h - Centering::x() + 0.5));
+        const auto pj = static_cast<long long>(std::floor(at_point.y / h - Centering::y() + 0.5));
+        const auto pk = static_cast<long long>(std::floor(at_point.z / h - Centering::z() + 0.5));
+        double     sum = 0.0;
+        for (long long i = pi - 1; i <= pi + 1; ++i)
+            for (long long j = pj - 1; j <= pj + 1; ++j)
+                for (long long k = pk - 1; k <= pk + 1; ++k) {
+                    if (i < 0 || j < 0 || k < 0 || i >= static_cast<long long>(grid.size_x())
+                        || j >= static_cast<long long>(grid.size_y())
+                        || k >= static_cast<long long>(grid.size_z()))
+                        continue;
+                    if (!live(static_cast<index_t>(i), static_cast<index_t>(j), static_cast<index_t>(k)))
+                        continue;
+                    sum += compatible_particle_axis(Centering::x(), (i + Centering::x()) * h - at_point.x, h)
+                           * compatible_particle_axis(Centering::y(), (j + Centering::y()) * h - at_point.y, h)
+                           * compatible_particle_axis(Centering::z(), (k + Centering::z()) * h - at_point.z, h);
+                }
+        return sum;
+    }
+    if ((Config::scatter_alg() == ScatterAlg::TSC || Config::scatter_alg() == ScatterAlg::CompatibleQuadratic)) {
+        const auto pi = static_cast<long long>(std::floor(at_point.x / h - Centering::x() + 0.5));
+        const auto pj = static_cast<long long>(std::floor(at_point.y / h - Centering::y() + 0.5));
+        const auto pk = static_cast<long long>(std::floor(at_point.z / h - Centering::z() + 0.5));
+        double     sum = 0.0;
+        for (long long i = pi - 1; i <= pi + 1; ++i)
+            for (long long j = pj - 1; j <= pj + 1; ++j)
+                for (long long k = pk - 1; k <= pk + 1; ++k) {
+                    if (i < 0 || j < 0 || k < 0 || i >= static_cast<long long>(grid.size_x())
+                        || j >= static_cast<long long>(grid.size_y())
+                        || k >= static_cast<long long>(grid.size_z()))
+                        continue;
+                    if (!live(static_cast<index_t>(i), static_cast<index_t>(j), static_cast<index_t>(k)))
+                        continue;
+                    sum += R_TSC((i + Centering::x()) * h - at_point.x, h)
+                           * R_TSC((j + Centering::y()) * h - at_point.y, h)
+                           * R_TSC((k + Centering::z()) * h - at_point.z, h);
+                }
+        return sum;
+    }
+
+    const index_t pi = to_idx(at_point.x, h, Centering::x());
+    const index_t pj = to_idx(at_point.y, h, Centering::y());
+    const index_t pk = to_idx(at_point.z, h, Centering::z());
+
+    double sum = 0.0;
+    for (index_t i = pi; i != pi + 2; ++i)
+        for (index_t j = pj; j != pj + 2; ++j)
+            for (index_t k = pk; k != pk + 2; ++k) {
+                if (!live(i, j, k))
+                    continue;
+                sum += R((i + Centering::x()) * h - at_point.x,
+                         (j + Centering::y()) * h - at_point.y,
+                         (k + Centering::z()) * h - at_point.z,
+                         h);
+            }
+    return sum;
+}
+
+} // namespace
+
+void gather_face_live_weight(const Grid& grid, const Config::Parameters& params, const DblVector& at_point,
+                             DblVector& ret_weight)
+{
+    // A face belongs to the two cells that share it, and the x-face of cell
+    // (i,j,k) is the one it shares with (i-1,j,k) -- the same pairing Ohm's law
+    // uses when it decides whether to solve that face. Index 0 has no lower
+    // neighbour, so its face is never solved and never live.
+    const auto live_x = [&](index_t i, index_t j, index_t k) {
+        return i > 0 && face_has_plasma(grid(i, j, k), grid(i - 1, j, k), params);
+    };
+    const auto live_y = [&](index_t i, index_t j, index_t k) {
+        return j > 0 && face_has_plasma(grid(i, j, k), grid(i, j - 1, k), params);
+    };
+    const auto live_z = [&](index_t i, index_t j, index_t k) {
+        return k > 0 && face_has_plasma(grid(i, j, k), grid(i, j, k - 1), params);
+    };
+
+    ret_weight.x = gather_live<FaceXCentering>(grid, at_point, live_x);
+    ret_weight.y = gather_live<FaceYCentering>(grid, at_point, live_y);
+    ret_weight.z = gather_live<FaceZCentering>(grid, at_point, live_z);
+}
+
 double gather_center(const Grid& grid, const DblVector& at_point, CellScalarValue val)
 {
     return gather_scalar<CellCentering>(grid, at_point, val);
@@ -214,45 +319,37 @@ void from_grid_to_point(const Grid& grid, const DblVector& vec_to_point, Grid::N
     gather_face(grid, vec_to_point, &Cell::UE, val_at_point.UE);
 }
 
-namespace {
-
-// Shared failure contract for every set_boundary_conditions overload: the
-// underlying Lua/C++ error is already printed by the time we get here, so the
-// exception carries the actionable message (which callback, which script).
-// A broken boundary callback must stop the run, not degrade it silently.
-[[noreturn]] void throw_boundary_error(const std::string& lua_func_name)
-{
-    throw std::domain_error(fmt::format("Please check function \"{}\" in \"{}\" and restart.",
-                                        lua_func_name, PIC::Config::cfg_script_name()));
-}
-
-} // namespace
-
+// Every overload below stops the run on a missing or failing callback, under
+// the contract shared with the iteration hooks (lua/call_lua_function.h). The
+// underlying Lua/C++ error is printed before the throw, so the exception itself
+// carries only what the reader has to act on: which callback, which script.
 void set_boundary_conditions(const std::string& lua_func_name)
 {
-    // call_lua_function prints the underlying error itself.
-    if (!call_lua_function(lua_func_name.c_str()))
-        throw_boundary_error(lua_func_name);
+    require_lua_function(lua_func_name.c_str());
 }
 
 void set_boundary_conditions(const std::string& lua_func_name, DensityGrid& dg)
 {
     try {
+        const ResistiveCallbackGuard closure_guard;
         // Pass dg directly, sol2 handles the reference
         ScriptBridge::Call<void>(get_lua_state(), lua_func_name, dg);
+        closure_guard.verify(lua_func_name);
     } catch (const std::exception& e) {
         console_write(fmt::format("Lua error in '{}': {}\n", lua_func_name, e.what()));
-        throw_boundary_error(lua_func_name);
+        throw_lua_callback_error(lua_func_name);
     }
 }
 
 void set_boundary_conditions(const std::string& lua_func_name, DensityGrid& dg, const std::string& group_name)
 {
     try {
+        const ResistiveCallbackGuard closure_guard;
         ScriptBridge::Call<void>(get_lua_state(), lua_func_name, dg, group_name);
+        closure_guard.verify(lua_func_name);
     } catch (const std::exception& e) {
         console_write(fmt::format("Lua error in '{}': {}\n", lua_func_name, e.what()));
-        throw_boundary_error(lua_func_name);
+        throw_lua_callback_error(lua_func_name);
     }
 }
 
@@ -448,6 +545,64 @@ void scatter_particle_tsc(const Particle& particle, DensityGrid& grid, const Dbl
                     const double w = R_TSC((i + ox) * h - position.x, h)
                                      * R_TSC((j + oy) * h - position.y, h)
                                      * R_TSC((k + oz) * h - position.z, h);
+                    Density& node = grid(static_cast<index_t>(i), static_cast<index_t>(j), static_cast<index_t>(k));
+                    node.UP.*comp += qv_comp * w;
+                    node.UP_NP.*comp += q * w;
+                }
+    };
+
+    deposit_scalar(CellCentering::x(), CellCentering::y(), CellCentering::z());
+    deposit_vector(FaceXCentering::x(), FaceXCentering::y(), FaceXCentering::z(), &DblVector::x, qv.x);
+    deposit_vector(FaceYCentering::x(), FaceYCentering::y(), FaceYCentering::z(), &DblVector::y, qv.y);
+    deposit_vector(FaceZCentering::x(), FaceZCentering::y(), FaceZCentering::z(), &DblVector::z, qv.z);
+}
+
+void scatter_particle_compatible(const Particle& particle, DensityGrid& grid, const DblVector& dr)
+{
+    const double h = Config::h();
+
+    const auto&     id_table = ParticleGroups::groups_by_id_table();
+    const double    q        = particle.ni * id_table[particle.group_id]->charge;
+    const DblVector qv       = {q * particle.v.x, q * particle.v.y, q * particle.v.z};
+    const DblVector position = particle.r + dr;
+    ParticleMass::deposit(grid,position,q);
+
+    const auto deposit_scalar = [&](double ox, double oy, double oz) {
+        const auto pi = static_cast<long long>(std::floor(position.x / h - ox + 0.5));
+        const auto pj = static_cast<long long>(std::floor(position.y / h - oy + 0.5));
+        const auto pk = static_cast<long long>(std::floor(position.z / h - oz + 0.5));
+        const double wx[3] = {R_TSC(((pi-1) + ox) * h - position.x, h), R_TSC(((pi+0) + ox) * h - position.x, h), R_TSC(((pi+1) + ox) * h - position.x, h)};
+        const double wy[3] = {R_TSC(((pj-1) + oy) * h - position.y, h), R_TSC(((pj+0) + oy) * h - position.y, h), R_TSC(((pj+1) + oy) * h - position.y, h)};
+        const double wz[3] = {R_TSC(((pk-1) + oz) * h - position.z, h), R_TSC(((pk+0) + oz) * h - position.z, h), R_TSC(((pk+1) + oz) * h - position.z, h)};
+        for (long long i = pi - 1; i <= pi + 1; ++i)
+            for (long long j = pj - 1; j <= pj + 1; ++j)
+                for (long long k = pk - 1; k <= pk + 1; ++k) {
+                    if (i < 0 || j < 0 || k < 0 || i >= static_cast<long long>(grid.size_x())
+                        || j >= static_cast<long long>(grid.size_y()) || k >= static_cast<long long>(grid.size_z()))
+                        continue;
+                    const double w = wx[i-pi+1]
+                                     * wy[j-pj+1]
+                                     * wz[k-pk+1];
+                    grid(static_cast<index_t>(i), static_cast<index_t>(j), static_cast<index_t>(k)).NP += q * w;
+                }
+    };
+
+    const auto deposit_vector = [&](double ox, double oy, double oz, double DblVector::* comp, double qv_comp) {
+        const auto pi = static_cast<long long>(std::floor(position.x / h - ox + 0.5));
+        const auto pj = static_cast<long long>(std::floor(position.y / h - oy + 0.5));
+        const auto pk = static_cast<long long>(std::floor(position.z / h - oz + 0.5));
+        const double wx[3] = {compatible_particle_axis(ox, ((pi-1) + ox) * h - position.x, h), compatible_particle_axis(ox, ((pi+0) + ox) * h - position.x, h), compatible_particle_axis(ox, ((pi+1) + ox) * h - position.x, h)};
+        const double wy[3] = {compatible_particle_axis(oy, ((pj-1) + oy) * h - position.y, h), compatible_particle_axis(oy, ((pj+0) + oy) * h - position.y, h), compatible_particle_axis(oy, ((pj+1) + oy) * h - position.y, h)};
+        const double wz[3] = {compatible_particle_axis(oz, ((pk-1) + oz) * h - position.z, h), compatible_particle_axis(oz, ((pk+0) + oz) * h - position.z, h), compatible_particle_axis(oz, ((pk+1) + oz) * h - position.z, h)};
+        for (long long i = pi - 1; i <= pi + 1; ++i)
+            for (long long j = pj - 1; j <= pj + 1; ++j)
+                for (long long k = pk - 1; k <= pk + 1; ++k) {
+                    if (i < 0 || j < 0 || k < 0 || i >= static_cast<long long>(grid.size_x())
+                        || j >= static_cast<long long>(grid.size_y()) || k >= static_cast<long long>(grid.size_z()))
+                        continue;
+                    const double w = wx[i-pi+1]
+                                     * wy[j-pj+1]
+                                     * wz[k-pk+1];
                     Density& node = grid(static_cast<index_t>(i), static_cast<index_t>(j), static_cast<index_t>(k));
                     node.UP.*comp += qv_comp * w;
                     node.UP_NP.*comp += q * w;

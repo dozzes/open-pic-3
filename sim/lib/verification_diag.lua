@@ -14,10 +14,19 @@
 -- ENERGY DEFINITIONS (normalized by cloud_W0 = initial cloud kinetic energy)
 --   W_mf  = integral of B^2 / (8*pi) over the box  (magnetic field energy)
 --   W_e   = integral of n_e * m_e * Ue^2 / 2        (electron kinetic energy)
---   W_cloud and W_backgr columns here are legacy zeros. The particle kinetic
---   energies are written by the C++ side to energy_kin.txt (raw erg, one row
---   per save step) -- accumulated inside the particle push loop at v(n+1/2),
---   serial runs only. Normalize by cloud_W0 (see lua_params.txt) at analysis.
+-- The kinetic energy of the particles is not here. It is written by the C++
+-- side to energy_kin.txt, in erg and one row per save step, accumulated
+-- inside the particle push loop, serial runs only. Its velocities stand at
+-- step*tau, as B here does, in runs with the time-centred ion push field and
+-- at (step-1/2)*tau in earlier ones (opic_config.txt names the level). The total
+-- energy of a run therefore lives in two files at two different measures,
+-- and joining them is the job of merged_energy_table in
+-- tools/plot_energy_balance.py, which divides the kinetic part by the same
+-- reference energy and joins on the normalized time the two files share.
+-- Columns named after the particle groups used to stand here filled with
+-- zeros; they are gone, because a column that is always zero reads as a
+-- measurement of zero. This time-label join does not synchronize the field
+-- and particle states; the optional native energy budget does that separately.
 
 local P = {}
 local utils = require("utils")
@@ -54,63 +63,57 @@ function P.on_step(t, st)
     wel = 0.5   * me  * wel * cell_vol / cloud_W0
     -- W_the = integral (3/2)*n*k_B*Te dV, scaled by cloud_W0. At beta_e ~ 4
     -- this reservoir is ~30x cloud_W0, and grad(Pe) exchanges energy with the
-    -- ions (W_cloud rises early in finite-Te runs) -- the balance
-    -- W_cloud + W_backgr + W_mf + W_e closes only together with W_the.
+    -- ions -- the kinetic energy of the particles rises early in finite-Te
+    -- runs, and the balance closes only with this reservoir counted in.
     local k_B = 1.380649e-16   -- [erg/K]; Te on the grid is in Kelvin
     wth = 1.5 * k_B * wth * cell_vol / cloud_W0
 
-    print_mpi.print_root(proc_idx, "  W_mf = ", wmf, "  W_e = ", wel,
-                         "  W_the = ", wth, "\n")
+    -- No console copy of the row: it goes into energy.txt immediately below and
+    -- the file is flushed on the same step, so nothing was gained by printing it
+    -- once per save step for the length of the run (same reasoning, and the same
+    -- change, as groups/diag.lua).
 
-    -- Write one row to energy.txt (append mode).
-    local f   = io.open("energy.txt", "a")
+    -- Step 1 starts a fresh diagnostic; later rows belong to that run.
+    local f   = io.open("energy.txt", (t == 1) and "w" or "a")
+    -- The whole step, for the reason given at the same line of groups/diag.lua:
+    -- this runs from on_iteration_end, past the corrector. The .dat files
+    -- archived below hold (t-1/2)*tau under a name that says t.
     local tnd = t * pic_parameters.tau / pic_parameters.T_scale  -- normalized time
-    if t == 1 then f:write("t\tW_cloud\tW_backgr\tW_mf\tW_e\tW_the\n") end
-    -- W_cloud and W_backgr are placeholders (0) until particle-loop energy
-    -- tracking is re-enabled in this function.
-    f:write(tnd, "\t", 0.0, "\t", 0.0, "\t", wmf, "\t", wel, "\t", wth, "\n")
+    if t == 1 then f:write("t\tW_mf\tW_e\tW_the\n") end
+    f:write(tnd, "\t", wmf, "\t", wel, "\t", wth, "\n")
     f:flush()
 
     -- ------------------------------------------------------------------
     -- Archive .dat output files every save interval.
     -- ------------------------------------------------------------------
-    if (t % st == 0) or (t == st) then
+    if (t % st == 0) or (t == pic_parameters.time_steps) then
         -- utils.clear_cmd()  -- commented out: let user control terminal clearing
-        io.write("  step " .. t .. ": archiving diagnostic data...\n")
-        utils.ensure_dir("./diag")
 
-        -- Copy the planes through the cloud center into the diag/ folder.
-        utils.copy_pattern("*markers*.dat",                          "./diag")
-        utils.copy_pattern("at*.dat",                               "./diag")
-        utils.copy_pattern("*_x_" .. cloud_x_node .. "_grd_*.dat", "./diag")
-        utils.copy_pattern("*_y_" .. cloud_y_node .. "_grd_*.dat", "./diag")
-        utils.copy_pattern("*_z_" .. cloud_z_node .. "_grd_*.dat", "./diag")
-
-        -- Live Q4 tracking: run the square-mode metric on the central
-        -- z-slice just copied into diag/ and append one row to
-        -- square_mode_live.csv in the task dir. Lets you watch the m=4
-        -- grid mode grow during the run (tail the csv) instead of
-        -- post-processing after it finishes. Failure is non-fatal (no
-        -- python on PATH, front not yet closed at early steps -- the
-        -- script simply appends nothing).
-        local tools_dir = P.find_tools_dir()
-        if tools_dir then
-            -- Step is zero-padded to the width of the total step count,
-            -- matching create_out_file_name() in io_utilities.cpp:26
-            -- (fmt::format("{:0{}}", step, width) with width computed from
-            -- pic_parameters.time_steps) -- NOT a fixed-width %d.
-            local width = #tostring(pic_parameters.time_steps)
-            local slice = string.format("./diag/all_z_%s_grd_%0" .. width .. "d.dat",
-                                        tostring(cloud_z_node), t)
-            os.execute(string.format(
-                'python "%s/measure_square_mode.py" "%s" --center-x %.17g --center-y %.17g --append square_mode_live.csv',
-                tools_dir, slice, cloud_x / pic_parameters.L_scale, cloud_y / pic_parameters.L_scale))
+        -- The announcement rides on the progress bar line and comes down when
+        -- the packing is done (see groups/diag.lua for the full reasoning);
+        -- guarded so the deck still runs under a binary predating the binding.
+        if opic_progress_note then
+            opic_progress_note("step " .. t .. ": archiving diagnostic data")
+        else
+            io.write("  step " .. t .. ": archiving diagnostic data...\n")
         end
+        -- Copy the planes through the cloud center into the diag/ folder, in
+        -- one shell (see utils.move_into).
+        utils.copy_into("./diag", {
+            "*markers*.dat",
+            "at*.dat",
+            "*_x_" .. cloud_x_node .. "_grd_*.dat",
+            "*_y_" .. cloud_y_node .. "_grd_*.dat",
+            "*_z_" .. cloud_z_node .. "_grd_*.dat",
+        })
 
-        -- Pack all .dat files into a zip archive and remove the originals
-        -- to avoid filling the disk with thousands of files.
-        local archive_name = string.format("%d.zip", t)
-        local archive = string.format("7z a -tzip -mx1 -mmt16 %s *.dat", archive_name)
+        -- Pack all .dat files into one archive and remove the originals
+        -- to avoid filling the disk with thousands of files. LZMA2 rather than
+        -- a zip's deflate, for the reason groups/diag.lua gives at its own
+        -- archiving step: on this %e text it halves the archive for a fraction
+        -- of a second more per save.
+        local archive_name = string.format("%d.7z", t)
+        local archive = string.format("7z a -t7z -mx3 -mmt16 %s *.dat", archive_name)
         local ok, _, exit_code = os.execute(archive)
         local archive_command_succeeded =
             (ok == true and (exit_code == nil or exit_code == 0)) or ok == 0
@@ -126,31 +129,9 @@ function P.on_step(t, st)
         else
             print("WARNING: diagnostics archive was not created; keeping *.dat files")
         end
+        -- The bar note goes away together with the work it announced.
+        if opic_progress_note then opic_progress_note("") end
     end
-end
-
--- Locate the repo's tools/ directory from package.path: tasks add
--- "<...>/lib/?.lua", and tools/ sits at lib/../../tools (sim/lib ->
--- repo root -> tools). Returns nil if no lib entry is present, which
--- disables live Q4 tracking without breaking the run.
-function P.find_tools_dir()
-    -- Tasks nested under 04_VERIFICATION/ carry TWO "*lib/?.lua" entries
-    -- in package.path (their own lib/ plus sim/lib/) -- the first match
-    -- is not necessarily sim/lib, so lib_dir/../../tools can point
-    -- anywhere. Check each candidate for the actual script instead of
-    -- trusting entry order.
-    for entry in package.path:gmatch("[^;]+") do
-        local lib_dir = entry:match("^(.*lib)[/\\]%?%.lua$")
-        if lib_dir then
-            local candidate = lib_dir .. "/../../tools"
-            local f = io.open(candidate .. "/measure_square_mode.py", "r")
-            if f then
-                f:close()
-                return candidate
-            end
-        end
-    end
-    return nil
 end
 
 return P

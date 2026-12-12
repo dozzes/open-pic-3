@@ -16,6 +16,11 @@
 local P = {}
 local schema = require("state_schema")
 
+-- Per-state snapshots taken at the end of derive_scales(), read by
+-- check_post_derive_writes() -- see the note at the end of derive_scales().
+-- Weak keys, so holding a snapshot never keeps a state table alive.
+local post_derive_snapshot = setmetatable({}, { __mode = "k" })
+
 function P.alfven_speed(B, density, mi)
     return B / math.sqrt(4 * math.pi * density * mi)
 end
@@ -98,6 +103,7 @@ function P.derive_scales(state)
     local B0_vec, B0_abs = schema.ambient_field(state)
     local magnetic_field_alg = state.magnetic_field_alg
     local cold_electrons     = state.electrons == "cold"
+    local isothermal         = state.electrons == "isothermal"
 
     -- -----------------------------------------------------------------------
     -- ALFVEN SPEED AND BACKGROUND DRIFT
@@ -106,6 +112,18 @@ function P.derive_scales(state)
     -- from particle count and volume below; either way `group.density` is the
     -- physical ion density every other module reads.
     background.density = background.config.density
+    -- What the grid holds is not that number. Every ion deposits its charge and
+    -- not itself, so a background of Z-fold ions fills the cells with Z*n_i --
+    -- the electron density, which is what Ohm's law divides by and what the
+    -- density floor is compared against. The two numbers differ only for a
+    -- multiply charged background, and until 2026-09-07 the boundary layers, the
+    -- floor and the scale the dumps divide by all took the ion density and so
+    -- were wrong by exactly Z for such a case: a uniform background acquired a
+    -- Z-fold step in density at the wall, and with warm electrons a pressure
+    -- gradient with it. Everything that talks to the grid reads the line below;
+    -- everything that talks about the ions -- the Alfven speed, the cyclotron
+    -- frequencies, the weight of a macroparticle -- reads the line above.
+    background.charge_density = background.density * background.Z
 
     -- The ambient field enters the derivation only through its magnitude --
     -- V_A0, the cyclotron frequencies, RL and Rb are all built from it -- so the
@@ -240,8 +258,16 @@ function P.derive_scales(state)
     -- -----------------------------------------------------------------------
     local k_B       = 1.380649e-16
     local ln_Lambda = 10.0
-    local Te_ref_eV = cold_electrons and 1.0e-6 or 1.0
+    -- Isothermal electrons carry the case's own temperature, as Hybrid-VPIC's
+    -- te with eos_gamma = 1.
+    local Te_ref_eV = cold_electrons and 1.0e-6
+                      or isothermal and state.electron_temperature_eV or 1.0
 
+    -- Derived, not declared: the reference temperature belongs to the closure
+    -- (see state_schema.lua at eta_constant -- a case-facing Te_ref would be a
+    -- second name for `resistivity`). It lands on `state` like tau or h does,
+    -- and sim_core sends it to the engine -- or 0.0, the engine's off switch
+    -- for the eta(Te) law, when the case states eta_constant.
     local Spitzer_Te_ref = Te_ref_eV * 11604.5
     state.Spitzer_Te_ref = Spitzer_Te_ref
 
@@ -263,7 +289,7 @@ function P.derive_scales(state)
     -- setting: eta(Te) scales as (Te_ref/Te)^1.5, and neither closure that
     -- leaves the electrons cold evolves Te away from Te_ref.
     local C_Spitzer = (4.0/3.0) * math.sqrt(2*pi) * e^2 * ln_Lambda * math.sqrt(me)
-    local closure_resistivity = cold_electrons and 0.0
+    local closure_resistivity = (cold_electrons or isothermal) and 0.0
                                 or (C_Spitzer / (k_B * Spitzer_Te_ref)^1.5)
     if state.resistivity == nil then
         state.resistivity = closure_resistivity
@@ -282,6 +308,17 @@ function P.derive_scales(state)
     local beam_v_max_max = max_over(beams, function(g) return g.v_max end)
     local V_max        = math.max(beam_v_max_max, V_A0, V_Pe)
     local V_cfl_max     = math.max(V_max, background.v_abs)
+
+    -- Warm ions: the step is held to the drift plus four thermal speeds.
+    local thermal = require("thermal")
+    for _, group in ipairs(state.groups) do
+        group.v_th = thermal.thermal_speed(group.config.temperature_eV, group.mi)
+        if group.v_th > 0.0 then
+            local drift = (group.role == "beam") and group.v_max or group.v_abs
+            V_cfl_max = math.max(V_cfl_max, drift + 4.0 * group.v_th)
+        end
+    end
+
     local V_domain_max  = math.max(beam_v_max_max, background.v_abs, V_A0)
     state.V_max, state.V_cfl_max, state.V_domain_max = V_max, V_cfl_max, V_domain_max
 
@@ -291,38 +328,134 @@ function P.derive_scales(state)
     local CFL_tau     = 0.5   * h / V_cfl_max
     local PSTD_tau    = 0.367 * h / V_cfl_max
     local Wci_tau     = 0.1   / Wci_max
-    local CFL_tau_loc = (h / max_c_Wpi)^2 / (pi * math.sqrt(3) * Wci_max)
+
+    -- Keep the historical whistler reference and its conservative PSTD
+    -- envelope factor: max sum K_Yee,a^2=12/h^2 versus max sum k_a^2=3*pi^2/h^2.
+    -- This is not the exact frequency ratio of the production solvers: only
+    -- Faraday is spectral, while Ampere remains Yee. A uniform parallel 1-D
+    -- Hall mode has omega proportional to k*K_Yee, not k^2; its Nyquist ratio
+    -- to the all-Yee mode is pi/2. The 4/pi^2 convention is retained so this
+    -- clarification changes no timestep. It is not a nonlinear/boundary
+    -- stability proof; MPC can amplify undamped imaginary modes at any step.
+    -- The engine applies the same factor to the margin it reports every step
+    -- (whistler_curl_reach, src/core/field_solver.h); the two are the same limit
+    -- seen from the two sides and have to agree, or the log contradicts the run.
+    local curl_reach  = (magnetic_field_alg == MagneticFieldAlg.PSTD) and (4.0 / pi^2) or 1.0
+    -- Same analytic ||Q||^2 bound as hall_spectral_correction.h; no claim of
+    -- nonlinear or time-integrator stability follows from this envelope.
+    if state.ohm_experimental_spectral_correction then curl_reach = curl_reach / 12.0 end
+    if state.ohm_experimental_compatible_curl then curl_reach = curl_reach * 4.0 / pi^2 end
+    local CFL_tau_loc = curl_reach * (h / max_c_Wpi)^2 / (pi * math.sqrt(3) * Wci_max)
     local CFL_tau_Pe  = cold_electrons and math.huge or (0.5 * h / V_Pe)
     state.CFL_tau, state.PSTD_tau, state.Wci_tau, state.CFL_tau_loc, state.CFL_tau_Pe =
         CFL_tau, PSTD_tau, Wci_tau, CFL_tau_loc, CFL_tau_Pe
 
-    local tau_factor = state.tau_factor or 0.2
-    local tau
+    local tau_factor = state.tau_factor
+
+    -- Of the limits above, only CFL_tau_loc -- the whistler one -- belongs to
+    -- the field advance; the rest are about how far a particle may travel and
+    -- how finely its gyration is sampled, and they bind the step the PARTICLES
+    -- are pushed with. Splitting them is what field subcycling is for: with N
+    -- pieces per step the field is advanced with tau/N, so the whistler limit
+    -- constrains tau/N rather than tau and enters the minimum multiplied by N.
+    -- At N = 1 the expression is the old one term for term.
+    local ion_tau = math.min(CFL_tau, Wci_tau, CFL_tau_Pe)
     if magnetic_field_alg == MagneticFieldAlg.PSTD then
-        tau = tau_factor * math.min(CFL_tau, PSTD_tau, Wci_tau, CFL_tau_loc, CFL_tau_Pe)
-    else
-        tau = tau_factor * math.min(CFL_tau, Wci_tau, CFL_tau_loc, CFL_tau_Pe)
+        ion_tau = math.min(ion_tau, PSTD_tau)
     end
+
+    -- "auto" is the smallest count that takes the whistler limit out of the ion
+    -- step entirely, leaving tau set by the flow CFL and the gyration alone.
+    -- Sized on the raw limits rather than on the factored ones, since
+    -- tau_factor multiplies both sides and cancels.
+    local substeps = state.field_substeps
+    if substeps == "auto" then
+        substeps = math.max(1, math.ceil(ion_tau / CFL_tau_loc))
+    elseif type(substeps) ~= "number" or substeps < 1 or substeps % 1 ~= 0 then
+        error(string.format(
+            "groups/physics.lua: state.field_substeps = %s -- it is the number of "
+            .. "field advances per ion step, so an integer >= 1 or the string "
+            .. "\"auto\"", tostring(state.field_substeps)), 0)
+    end
+    state.field_substeps = substeps
+
+    local tau = tau_factor * math.min(ion_tau, substeps * CFL_tau_loc)
     state.tau = tau
+    -- The step the FIELD is advanced with. Everything whose stability is set by
+    -- the field advance rather than by the particles is weighed against this
+    -- one, and it is what the applicability checks compare CFL_tau_loc against.
+    state.tau_field = tau / substeps
 
     -- -----------------------------------------------------------------------
     -- BRAKING RADII AND TIMES (per beam)
     -- -----------------------------------------------------------------------
     for _, group in ipairs(beams) do
-        local V_max_g = math.max(group.v_max, V_A0, V_Pe)
+        -- The speed the beam actually starts with, and nothing else. This used
+        -- to read max(group.v_max, V_A0, V_Pe), which quietly substituted a
+        -- BACKGROUND wave speed for the beam's own as soon as the background
+        -- was rarefied enough for V_A0 to overtake it -- and W0, Rb, Tb below
+        -- would then all describe a beam that does not exist. A beam's kinetic
+        -- energy is its own mass and its own speed; its time to the braking
+        -- radius is that radius over that same speed. The substitution mattered
+        -- exactly in the sub-Alfvenic regime (Ma < 1), which is the regime the
+        -- KI-1 jet lives in, so it had to go before that case could be posed at
+        -- all. Checked against all 170 recorded runs before changing it: in
+        -- none of them did the max() bind, so every existing case reproduces
+        -- number for number.
+        local V_max_g = group.v_max
         group.mass = group.config.particles_num * group.mi
-        -- The kinetic energy the beam starts with follows the AIMING, not the
-        -- shape: a radial release ramps the speed linearly from the center, so
-        -- <v^2>/v_max^2 = 0.6 and the factor is 0.3, while a directed beam
-        -- carries every particle at v_max and its energy is the plain 0.5*M*v^2.
+        -- The kinetic energy the beam starts with follows both the aiming and
+        -- the shape.  init_particles owns the velocity formulas and therefore
+        -- owns this coefficient as well: an ellipsoidal radial release is 0.3,
+        -- a directed population is 0.5, while a radial cone has a constant
+        -- axial speed plus its apex-directed transverse spread.
         -- Rb/Rg below stay in the log as reference numbers only: the braking
         -- radius is an expansion concept, and directed cases size their box and
         -- run off the background scales instead.
-        local W0_factor = (group.config.motion == "directed") and 0.5 or 0.3
+        local W0_factor = init_particles.kinetic_energy_factor(group)
         group.W0   = W0_factor * group.mass * V_max_g * V_max_g
 
-        group.Rb    = (6 * group.W0 / (B0_abs * B0_abs)) ^ (1.0/3.0)
-        group.Rb1   = (3 * group.config.particles_num / (4 * pi * background.density * background.Z)) ^ (1.0/3.0)
+        -- Braking radius from the beam's own energy balance: it stops where the
+        -- kinetic energy it started with equals the magnetic energy it has had
+        -- to push out of the way. The volume swept out to R is (Omega/3)R^3 for
+        -- a release of solid angle Omega, so
+        --
+        --   W0 = (B0^2/8pi)(Omega/3)R^3   ->   Rb = (24pi*W0/(Omega*B0^2))^(1/3),
+        --
+        -- which is the familiar (6*W0/B0^2)^(1/3) at Omega = 4pi and stays that
+        -- for every ellipsoidal and directed population. It was the ONLY form
+        -- here, and applying a whole sphere's balance to a narrow cone made the
+        -- radius too small by (4pi/Omega)^(1/3) -- a factor of 2.3 at one
+        -- steradian, which is the opening a laser-plasma plume is released into.
+        -- Cone cases therefore log a different Rb than they did before this,
+        -- and with it Rg, Rt, Tb, Tt, Delta and Eps; each archived run keeps its
+        -- own numbers in its lua_params.txt.
+        --
+        -- This is an energy balance and nothing more. A pressure balance at the
+        -- front, which is what an experiment usually reports, carries its own
+        -- O(1) constant and its own density model, and the two must not be read
+        -- as the same number.
+        local Omega = init_particles.release_solid_angle(group)
+        group.Rb    = (24 * pi * group.W0 / (Omega * B0_abs * B0_abs)) ^ (1.0/3.0)
+        -- What brakes the beam here is the background MASS it sweeps up, so
+        -- the radius at which mass loading matches the beam is set by masses
+        -- and not by head counts, over the same swept volume as above:
+        -- (Omega/3)*R^3 * n_bg * m_bg = particles_num * m_i. Two things used to
+        -- be missing from this line. The mass ratio, exact for the equal-mass
+        -- cases that came before and wrong by (m_i/m_bg)^(1/3) for any other --
+        -- 1.357 for the 2.5-mp KI-1 plume. And the solid angle, which belongs
+        -- here for exactly the reason it belongs in Rb: a cone sweeps up the
+        -- background of a cone. Together they decide whether the background or
+        -- the field stops the beam first, so getting either wrong inverts the
+        -- answer.
+        --
+        -- Rg below is this same radius reached from the other side, and the two
+        -- agree identically at W0 = (1/2)*mass*V^2. A release whose energy
+        -- factor is not 1/2 keeps them apart by (2*W0_factor)^(1/3) -- 1.065 for
+        -- a radial cone, 0.843 for a radial ellipsoid -- which is a difference
+        -- of convention and not of physics.
+        group.Rb1   = (3 * group.config.particles_num * group.mi
+                       / (Omega * background.density * background.Z * background.mi)) ^ (1.0/3.0)
         group.Rg    = group.Rb / group.config.Ma ^ (2.0/3.0)
         group.Rt    = math.min(group.Rb, group.Rg)
         group.Tb    = group.Rb / V_max_g
@@ -342,14 +475,78 @@ function P.derive_scales(state)
 
     background.macro_dist = h / background.macro_on_step
 
-    if cold_electrons then
-        pic_parameters.electron_thermal_conductivity = 0.0
-    else
-        pic_parameters.electron_thermal_conductivity = 1e-12 * h * h / tau
+    -- The closure supplies the electron thermal diffusivity a case does not
+    -- state, on the same terms as the resistivity above: none for cold
+    -- electrons, a diffusion sized on the cell (~ h^2/tau) for thermal ones.
+    -- A case that does state one keeps it -- 0.0 is how a thermal case
+    -- switches conduction off while keeping the pressure gradient.
+    if state.electron_thermal_diffusivity == nil then
+        state.electron_thermal_diffusivity = (cold_electrons or isothermal) and 0.0
+                                              or 1e-12 * h * h / tau
     end
 
+    require("resistive_closure").finish_derivation(state)
     state.__scales_derived = true
+
+    -- What `state` holds as of this return, kept so that sim_core.run() can
+    -- tell a late declaration from a typo. Between this call and run() the
+    -- case may still write any schema field -- the duration, a mesh, a value
+    -- that needs the derived h or tau. But a name outside the schema written
+    -- there would bypass the validation above and be silently ignored, and a
+    -- derived value overwritten there would run one number while the log keeps
+    -- another; check_post_derive_writes() below turns both into errors.
+    local snapshot = {}
+    for k, v in pairs(state) do snapshot[k] = v end
+    post_derive_snapshot[state] = snapshot
+
     return state
+end
+
+-- Called by sim_core.run(): between derive_scales() and run() only schema
+-- fields may appear on `state` or change value -- see the note at the end of
+-- derive_scales() -- and of those, not the ones the derivation is built from.
+function P.check_post_derive_writes(state)
+    local snapshot = post_derive_snapshot[state]
+    if snapshot == nil then return end
+    local known = {}
+    for _, field in ipairs(schema.SCHEMA) do known[field.name] = true end
+    local offenders = {}
+    for k, v in pairs(state) do
+        if not known[k] then
+            if snapshot[k] == nil then
+                offenders[#offenders + 1] = string.format(
+                    "state.%s -- nothing in sim/lib/groups reads it", tostring(k))
+            elseif not rawequal(snapshot[k], v) then
+                offenders[#offenders + 1] = string.format(
+                    "state.%s -- a derived value, not a setting", tostring(k))
+            end
+        end
+    end
+    -- The inputs of the derivation, which being schema fields would otherwise
+    -- pass the loop above. A case may still state whatever the derivation does
+    -- not read; what it may not do is move a number the scales were built FROM,
+    -- because h, tau and every margin weighed against them keep the value that
+    -- was in the table at the time, while the engine is handed the new one. The
+    -- substep count is where that showed: named after the call, it divided the
+    -- field advance the run actually made and divided nothing in the whistler
+    -- limit the run checked itself against, and a case that asked for 64 pieces
+    -- printed a field step 64 times too long and called it safe.
+    for _, field in ipairs(schema.SCHEMA) do
+        if field.derive_input
+           and not rawequal(snapshot[field.name], state[field.name]) then
+            offenders[#offenders + 1] = string.format(
+                "state.%s -- physics.derive_scales(state) is built from it, so "
+                .. "state it before that call", field.name)
+        end
+    end
+    if #offenders > 0 then
+        table.sort(offenders)
+        error(string.format(
+            "groups/physics.lua: written after derive_scales(state), where a "
+            .. "case may still state a schema field the derivation does not "
+            .. "read, and nothing else (see state_schema.lua):\n"
+            .. "    %s", table.concat(offenders, "\n    ")), 0)
+    end
 end
 
 -- Phase 2: build the grid and place the run on it, from the duration the case
@@ -537,11 +734,19 @@ function P.build_domain(state)
     -- -----------------------------------------------------------------------
     local full_time_steps = math.floor(state.duration / state.tau)
     state.full_time_steps = full_time_steps
-    if state.magnetic_field_alg == MagneticFieldAlg.PSTD
-       and state.pstd_quick_test_steps ~= nil then
-        pic_parameters.time_steps = math.min(full_time_steps, state.pstd_quick_test_steps)
-    else
-        pic_parameters.time_steps = full_time_steps
+    pic_parameters.time_steps = full_time_steps
+    if state.max_time_steps ~= nil then
+        pic_parameters.time_steps = math.min(full_time_steps, state.max_time_steps)
+    end
+
+    -- Optional short setup/smoke run without maintaining a separate input file:
+    --   $env:OPENPIC_MAX_STEPS=1; open-pic.exe main.lua
+    -- Applied here rather than by each case, so every case using this pipeline
+    -- gets it for free and the "time steps" row sim_core.lua prints further
+    -- down (and every stage after it) already sees the capped count.
+    local max_steps = tonumber(os.getenv("OPENPIC_MAX_STEPS") or "")
+    if max_steps and max_steps > 0 then
+        pic_parameters.time_steps = math.min(pic_parameters.time_steps, math.floor(max_steps))
     end
 
     return state

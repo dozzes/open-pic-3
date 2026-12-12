@@ -77,6 +77,12 @@ function P.init(state)
         ef.center_magnetic_dipole_field(pic_grid, field.moment, field.B_ref,
                                         anchor.x, anchor.y, anchor.z)
 
+    elseif shape == "coils" then
+        -- The coils are placed relative to the anchor, so the nozzle stands
+        -- where the plasma is released whatever the box.
+        ef.coils(pic_grid, field.coils, field.wire_radius_h * h,
+                 anchor.x, anchor.y, anchor.z)
+
     else
         error("groups/init_field.lua: unknown magnetic field shape = '" .. tostring(shape) .. "'")
     end

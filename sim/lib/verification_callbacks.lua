@@ -12,17 +12,38 @@
 --
 -- CALLBACK ORDER PER STEP
 -- -----------------------
---   on_iteration_begin()          -- before field/particle update
---   ... (engine does B, E, push) ...
---   on_particles_moved_half_time()
---   ... (engine scatters density) ...
---   on_set_boundary_NP()          -- fix density at boundaries
---   on_set_boundary_UP()          -- fix ion velocity at boundaries
+-- Read off sim_loop.cpp rather than remembered; sim/lib/README.md carries the
+-- same order with the engine's own stages written in between.
+--
+--   on_iteration_begin()          -- inject the inflow plane, if any
+--   ... (engine moves the particles half a step on their velocities)
+--   on_particles_moved_full_time() -- the name predates the move's place here
+--   ... (engine advances B by half a step, in field_substeps pieces; each piece
+--        calls on_set_boundary_MF, then on_set_boundary_UE and
+--        on_set_boundary_EF for the field of its middle, then
+--        on_set_boundary_MF once more)
 --   on_set_boundary_UE()          -- fix electron velocity
---   on_set_boundary_EF()          -- fix electric field
---   on_set_boundary_MF()          -- fix magnetic field
---   on_particles_moved_full_time()
+--   on_set_boundary_eta()         -- fix resistivity
+--   on_set_boundary_Te()          -- fix electron temperature (after conduction)
+--   on_set_boundary_eta()         -- again, for the first field of the step
+--   on_set_boundary_EF()          -- fix that electric field
+--   ... (engine pushes copies of the particles in it, weighs them and averages
+--        that deposit with the previous step's)
+--   on_set_boundary_UP()          -- the field the particles are pushed by is
+--   on_set_boundary_NP()          --   built from that average: the same hooks
+--   on_set_boundary_eta()         --   as below, then resistivity, UE and E
+--   on_set_boundary_UE()          --   again
+--   on_set_boundary_EF()
+--   ... (engine pushes the particles and weighs them onto the grid in one pass)
+--   on_set_boundary_UP()          -- fix ion bulk velocity
+--   on_set_boundary_NP()          -- fix ion density, before the floor is applied
+--   on_set_boundary_Te()          -- second time, after the density update
+--   ... (engine advances B the other half)
 --   on_iteration_end()            -- diagnostics, archiving
+--
+-- On save steps only, once per group, between the density hooks and the second
+-- half of the field advance:
+--   on_set_boundary_group_UP(), on_set_boundary_group_NP()
 
 -- Enable callback tracing for debugging (set to true to see all callbacks)
 local enable_callback_trace = false
@@ -77,6 +98,10 @@ local function add_inflow_plane_x(x)
 end
 
 local function inject_background_particles()
+    -- One rank creates the replacement background, for the reason set out at the
+    -- same line of groups/callbacks.lua: every rank runs this script, and
+    -- pic_particles:add() keeps whatever it is handed, so N ranks injecting the
+    -- same plane give N times the density.
     if pic_parameters.process_idx ~= 0 then return end
 
     -- Guard: inflow only makes sense for an X-directed background flow.
@@ -141,14 +166,13 @@ function on_iteration_end()
     if t == 1 then require("utils").ensure_dir("diag") end
 
     -- Run diagnostics on save steps and on the final step.
-    if (t == 1) or (t % st == 0) or (t == st) then
+    if (t == 1) or (t % st == 0) or (t == pic_parameters.time_steps) then
         require("verification_diag").on_step(t, st)
     end
 end
 
-function on_particles_moved_half_time()
-    trace_callback("on_particles_moved_half_time")
-end
+-- No on_particles_moved_half_time: see groups/callbacks.lua for why the engine
+-- has nowhere to call one from.
 
 function on_particles_moved_full_time()
     trace_callback("on_particles_moved_full_time")

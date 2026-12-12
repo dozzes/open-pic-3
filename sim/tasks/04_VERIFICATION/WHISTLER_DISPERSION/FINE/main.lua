@@ -1,15 +1,15 @@
 -- main.lua -- WHISTLER_DISPERSION/FINE
 -- =====================================================================
--- Purpose: docs/AHKASH_Comparison.md sec.5 -- does OpenPIC's leapfrog/
+-- Purpose: docs/literature/AHKASH_Comparison.md sec.5 -- does OpenPIC's leapfrog/
 -- FDTD time scheme reproduce the parallel whistler dispersion relation
--- (docs/Hybrid_Condition_h_gt_cWpi.md, "Whistler-Branch Argument"):
+-- (docs/model/Hybrid_Condition_h_gt_cWpi.md, "Whistler-Branch Argument"):
 --
 --   omega = V_A * k * ( sqrt(1 + (k*d_i/2)^2) + k*d_i/2 )     ["+" branch]
 --
 -- FINE-regime companion of ../COARSE/main.lua -- identical physics
 -- (n0, B0, k), identical box (length_x = 63.34197 cm, 7 wavelengths),
 -- only h is halved (h = d_i instead of 2*d_i, the "resolving regime" of
--- docs/Hybrid_Condition_h_gt_cWpi.md, same regime as the HFINE
+-- docs/model/Hybrid_Condition_h_gt_cWpi.md, same regime as the HFINE
 -- h_override cases in 09_DENSE_CLOUD). See ../COARSE/main.lua header for
 -- the full derivation and analysis method (circular B seed selects the
 -- whistler branch only; read Bx(t),By(t) from any one cell of the
@@ -18,7 +18,7 @@
 -- at BOTH resolutions -- if FINE does not track the analytic T better
 -- than COARSE (or gets worse), that is evidence the time-integration
 -- scheme itself struggles in the resolving regime, independent of the
--- m=4 front mode / ISOCURL findings in docs/M4_Remedies_Summary.md).
+-- m=4 front mode / ISOCURL findings in docs/q4/M4_Remedies_Summary.md).
 --
 -- Derived parameters (same k, box as COARSE; only h differs):
 --   d_i = 0.7200848 cm   V_A0 = 689757.08 cm/s   Wci = 957883.13 rad/s

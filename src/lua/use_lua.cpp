@@ -7,3 +7,9 @@ sol::state& get_lua_state()
     static sol::state lua;
     return lua;
 }
+
+std::mutex& lua_access_mutex()
+{
+    static std::mutex m;
+    return m;
+}

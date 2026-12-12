@@ -89,7 +89,7 @@ cmake --build build -j
 The executable is generated at:
 
 ```text
-build/bin/open-pic
+build/bin/Release/open-pic
 ```
 
 ### 4. Run a Verification Case
@@ -98,7 +98,7 @@ Change into the case directory and pass only the file name:
 
 ```bash
 cd sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM
-../../../../build/bin/open-pic main.lua
+../../../../build/bin/Release/open-pic main.lua
 ```
 
 The working directory matters. OpenPIC does not change directory on startup, so
@@ -150,7 +150,7 @@ cmake --build build-mpi -j
 The executable is generated at:
 
 ```text
-build-mpi/bin/open-pic_mpi
+build-mpi/bin/Release/open-pic_mpi
 ```
 
 For MPI execution options and recommended OpenMP settings, see
@@ -164,7 +164,8 @@ For MPI execution options and recommended OpenMP settings, see
 * Generalized Ohm's law
 * Staggered Yee C-grid
 * FDTD and PSTD field solvers
-* Lua-based simulation configuration
+* Lua-based simulation configuration through one `state` table, checked against a schema before the run
+* Checkpoint and resume (`-stop-at`, `-stop-after`, `-resume`) for long runs
 * MPI distributed-memory parallelism
 * OpenMP shared-memory parallelism
 * Diagnostic output for particles and grid quantities
@@ -261,7 +262,7 @@ cmake --build build -j
 The executable is generated at:
 
 ```text
-build/bin/open-pic
+build/bin/Release/open-pic
 ```
 
 ### Build with MPI Support
@@ -308,7 +309,7 @@ cmake --build build-mpi -j
 The executable is generated at:
 
 ```text
-build-mpi/bin/open-pic_mpi
+build-mpi/bin/Release/open-pic_mpi
 ```
 
 For MPI execution options and recommended OpenMP settings, see
@@ -330,7 +331,7 @@ Ubuntu/Linux:
 
 ```bash
 cd sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM
-../../../../build/bin/open-pic main.lua
+../../../../build/bin/Release/open-pic main.lua
 ```
 
 Both the Lua path and the relative entries in `package.path` are resolved
@@ -355,7 +356,7 @@ Ubuntu/Linux:
 
 ```bash
 cd sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM
-OMP_NUM_THREADS=4 mpiexec -n 4 ../../../../build-mpi/bin/open-pic_mpi -mpi main.lua
+OMP_NUM_THREADS=4 mpiexec -n 4 ../../../../build-mpi/bin/Release/open-pic_mpi -mpi main.lua
 ```
 
 A successful run creates diagnostic output under the simulation run directory.
@@ -367,6 +368,16 @@ See [Diagnostics](docs/OpenPIC_User_Guide.md#11-diagnostics) in the User Guide f
 ## Configuration
 
 Simulations are configured through a Lua entry file, normally named `main.lua`.
+There are two workflows:
+
+* **Production cases** (the example cases below) build one `state` table with
+  the field, the electron model and a list of particle groups, and pass it to
+  `require("sim_core").run(state)`. The schema rejects unknown keys and
+  inconsistent combinations before the first step; `open-pic -check-input
+  main.lua` runs only this check.
+* **Verification cases** call `verify.run{...}` from
+  `sim/tasks/04_VERIFICATION/lib/verification_common.lua`, which fixes the
+  grid, the background and the diagnostics of a reference problem.
 
 The Lua configuration controls:
 
@@ -380,7 +391,7 @@ The Lua configuration controls:
 * FDTD or PSTD solver selection;
 * diagnostic frequency and output selection.
 
-Minimal example from:
+Minimal verification example from:
 
 `sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM/main.lua`
 
@@ -399,7 +410,9 @@ verify.run({
 })
 ```
 
-See [Lua Configuration](docs/OpenPIC_User_Guide.md#6-lua-configuration) in the User Guide for the complete parameter reference.
+A production case is shown in full in
+[Lua Configuration](docs/OpenPIC_User_Guide.md#6-lua-configuration) of the User
+Guide, together with the parameter reference.
 
 ## Verification and Testing
 

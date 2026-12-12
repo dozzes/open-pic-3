@@ -14,7 +14,7 @@ state.magnetic_field = { B0 = { x = 0.0, y = 0.0, z = 100.0 } }
 state.magnetic_field_alg = MagneticFieldAlg.PSTD
 state.electrons = "cold"
 state.h_over_RL = 0.1
-state.pstd_quick_test_steps = 2
+state.max_time_steps = 2
 
 state.groups = {
     {
@@ -57,7 +57,6 @@ physics.derive_scales(state)
 
 state.braking_times = 0.8
 
-require("sim_core").run(state)
+state.save_time_steps = 1
 
-pic_parameters.time_steps = math.min(pic_parameters.time_steps, 2)
-pic_parameters.save_time_steps = 1
+require("sim_core").run(state)

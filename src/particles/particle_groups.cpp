@@ -42,6 +42,8 @@ bool ParticleGroups::create_group(const string& name, double charge, double mass
 
     if (mass > state.max_mp)
         state.max_mp = mass;
+    if (state.min_mp == 0.0 || mass < state.min_mp)
+        state.min_mp = mass;
 
     return true;
 }
@@ -67,6 +69,17 @@ int ParticleGroups::get_id_by_name(const string& name)
         throw invalid_argument(fmt::format("ERROR: Group '{}' not found", name));
     }
     return it->second.id;
+}
+
+int ParticleGroups::get_member_id_by_name(const string& name)
+{
+    if (name == all_particles_name)
+        throw invalid_argument(
+            fmt::format("ERROR: '{}' is the name every group answers to in the diagnostics and the loop selectors, "
+                        "not a group a particle can belong to. Name the species this particle is.",
+                        all_particles_name));
+
+    return get_id_by_name(name);
 }
 
 ParticleGroups::ParticleGroup ParticleGroups::get_group(const string& name)
@@ -99,6 +112,11 @@ double ParticleGroups::max_mp()
     return get_instance().max_mp;
 }
 
+double ParticleGroups::min_mp()
+{
+    return get_instance().min_mp;
+}
+
 void ParticleGroups::clear()
 {
     auto& state = get_instance();
@@ -106,6 +124,7 @@ void ParticleGroups::clear()
     state.groups_by_id.clear(); // vector::clear, not map::clear
     state.next_id = 0;
     state.max_mp  = 0.0;
+    state.min_mp  = 0.0;
 }
 
 vector<string> ParticleGroups::group_names()
@@ -127,7 +146,7 @@ void ParticleGroups::to_stream(ostream& os) const
 {
     auto& state = get_instance();
 
-    os << "\n[ OPEN-PIC Particle Groups ]\n";
+    os << "\n  Particle groups\n";
     os << fmt::format("{:-<55}\n", "");
     os << fmt::format("| {:<12} | {:>3} | {:>10} | {:>10} |\n", "Name", "ID", "Charge", "Mass");
     os << fmt::format("{:-<55}\n", "");

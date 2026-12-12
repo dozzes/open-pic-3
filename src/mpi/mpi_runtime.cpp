@@ -1,6 +1,8 @@
 #include "mpi/mpi_runtime.h"
 
+#include <limits>    // the element count of an MPI call has to fit an int; see allreduce_density()
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #ifdef OPENPIC_ENABLE_MPI
@@ -19,11 +21,12 @@ constexpr size_t density_width = 7;
 
 template <class GridT> std::vector<double> pack_density(const GridT& grid)
 {
-    std::vector<double> buffer(grid.raw_size() * density_width);
+    const size_t width = density_width + (grid.particle_mass ? 27 : 0);
+    std::vector<double> buffer(grid.raw_size() * width);
 
     for (size_t i = 0; i < grid.raw_size(); ++i) {
         const auto&  cell = grid.raw_get(i);
-        const size_t base = i * density_width;
+        const size_t base = i * width;
         buffer[base + 0]  = cell.NP;
         buffer[base + 1]  = cell.UP.x;
         buffer[base + 2]  = cell.UP.y;
@@ -31,6 +34,8 @@ template <class GridT> std::vector<double> pack_density(const GridT& grid)
         buffer[base + 4]  = cell.UP_NP.x;
         buffer[base + 5]  = cell.UP_NP.y;
         buffer[base + 6]  = cell.UP_NP.z;
+        if (grid.particle_mass)
+            for (size_t r=0;r<27;++r) buffer[base+density_width+r]=grid.particle_mass->moments[i][r];
     }
 
     return buffer;
@@ -38,9 +43,11 @@ template <class GridT> std::vector<double> pack_density(const GridT& grid)
 
 template <class GridT> void unpack_density(GridT& grid, const std::vector<double>& buffer)
 {
+    const size_t width = density_width + (grid.particle_mass ? 27 : 0);
+    if (grid.particle_mass) grid.particle_mass->dirty=true;
     for (size_t i = 0; i < grid.raw_size(); ++i) {
         auto&        cell = grid.raw_get(i);
-        const size_t base = i * density_width;
+        const size_t base = i * width;
         cell.NP           = buffer[base + 0];
         cell.UP.x         = buffer[base + 1];
         cell.UP.y         = buffer[base + 2];
@@ -48,6 +55,8 @@ template <class GridT> void unpack_density(GridT& grid, const std::vector<double
         cell.UP_NP.x      = buffer[base + 4];
         cell.UP_NP.y      = buffer[base + 5];
         cell.UP_NP.z      = buffer[base + 6];
+        if (grid.particle_mass)
+            for (size_t r=0;r<27;++r) grid.particle_mass->moments[i][r]=buffer[base+density_width+r];
     }
 }
 
@@ -59,6 +68,22 @@ template <class GridT> void allreduce_density([[maybe_unused]] GridT& grid)
 #ifdef OPENPIC_ENABLE_MPI
     std::vector<double> send = pack_density(grid);
     std::vector<double> recv(send.size());
+
+    // The element count of an MPI-1 call is an int. The buffer holds seven
+    // doubles per cell, plus 27 when compatible particle mass is present,
+    // so a sufficiently large grid has more elements
+    // than the count can name. Truncating it silently is the one outcome that must
+    // not happen: the call would then reduce a prefix of the buffer and return
+    // success, every rank would unpack its own untouched density into the tail, and
+    // the run would go on with a grid that is summed across ranks in one part of the
+    // box and single-rank in the other (docs/audits/Code_Audit_2026-09-05.md, 3). Refusing
+    // the step is the only honest answer -- the remedy is a different call, not a
+    // different cast.
+    if (send.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
+        throw std::runtime_error("MPI density reduction needs " + std::to_string(send.size())
+                                 + " elements, more than the " + std::to_string(std::numeric_limits<int>::max())
+                                 + " an MPI element count can hold; this grid is too large for the replicated-grid "
+                                   "MPI mode.");
 
     MPI_Allreduce(send.data(), recv.data(), static_cast<int>(send.size()), MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
 

@@ -21,11 +21,19 @@
 
 #include "config/config.h"
 #include "grid/vector_3d.h"
+#include "grid/particle_mass_data.h"
+#include <optional>
 #include "util/aligned_alloc.h"
+#include "util/cache_line.h"
 
+#include <algorithm>
+#include <numeric> // std::gcd for the nodes that span whole cache lines
 #include <vector>
 
+#include <omp.h>
+
 #include <stdexcept>
+#include <string> // Grid::at() names the offending cell and the box it missed
 #include <iosfwd>
 
 namespace PIC {
@@ -67,6 +75,7 @@ struct Cell
         , eta(0.0)
         , state_(PIC::cs_active)
         , floored_(false)
+        , solid_(false)
     {}
 
     static constexpr bool has_face_density = true;
@@ -88,6 +97,7 @@ struct Cell
         , eta(eta_)
         , state_(PIC::cs_active)
         , floored_(false)
+        , solid_(false)
     {}
 
     Cell(double NP_,
@@ -115,6 +125,7 @@ struct Cell
         , eta(eta_)
         , state_(PIC::cs_active)
         , floored_(false)
+        , solid_(false)
     {}
 
     // Rule of zero: every member is copyable/movable on its own, so the
@@ -138,11 +149,27 @@ struct Cell
     void set_floored(bool floored) { floored_ = floored; }
     bool floored() const { return floored_; }
 
+    // True when this cell is inside a solid body rather than plasma: a planet,
+    // an obstacle, anything the hybrid equations are not written for. The
+    // solver holds such a cell's field where it is instead of advancing it --
+    // see field_is_held in core/field_solver.h.
+    //
+    // Kept apart from floored_ because the two make different statements about
+    // a cell that holds no particles. floored_ says the density is a
+    // placeholder the threshold sweep assigned, which is a statement about this
+    // step and stops being true the moment plasma flows back in. This one says
+    // there is no plasma there and never will be, which no sweep can work out
+    // on its own: only the deck knows where the body is, so the deck sets it
+    // (sim/lib/em_field.lua) and nothing in the solver ever writes it.
+    void set_solid(bool solid) { solid_ = solid; }
+    bool solid() const { return solid_; }
+
     bool operator==(const Cell& other) const
     {
         return (this->NP == other.NP && this->B == other.B && this->E == other.E && this->UE == other.UE
                 && this->UP == other.UP && this->UP_NP == other.UP_NP && this->Te == other.Te && this->eta == other.eta
-                && this->state_ == other.state_ && this->floored_ == other.floored_);
+                && this->state_ == other.state_ && this->floored_ == other.floored_
+                && this->solid_ == other.solid_);
     }
 
     double    NP;    // ions density (cm^-3)
@@ -158,6 +185,7 @@ struct Cell
   private:
     PIC::CellState state_;
     bool           floored_;
+    bool           solid_;
 };
 
 std::ostream& operator<<(std::ostream& out, const Cell& cell);
@@ -174,6 +202,8 @@ template <class NodeT> class GridContainer
 
   public:
     using NodeType = NodeT;
+
+    std::optional<PIC::ParticleMassData> particle_mass;
 
     GridContainer()
         : size_x_(0)
@@ -195,10 +225,27 @@ template <class NodeT> class GridContainer
     // std::vector, so the compiler-generated copy/move ctor and assignment
     // are exactly what a hand-written one would do.
 
+    // A run of this many nodes spans whole cache lines, so a slice of the
+    // storage that starts at a multiple of it starts on a line boundary: the
+    // storage is line-aligned and owns its last line (util/aligned_alloc.h).
+    static constexpr index_t nodes_per_line_run = cache_line_bytes / std::gcd(sizeof(NodeT), cache_line_bytes);
+
+    // Slice length for a flat parallel pass that writes the storage: an equal
+    // share per thread, rounded up to whole line runs. Under schedule(static,
+    // chunk) each thread then writes one slice and no line is written by two
+    // threads; the plain static split cuts through a line at every seam.
+    index_t line_aligned_chunk() const
+    {
+        const index_t threads = static_cast<index_t>(omp_get_max_threads());
+        const index_t share   = std::max<index_t>((data_.size() + threads - 1) / threads, 1);
+        return (share + nodes_per_line_run - 1) / nodes_per_line_run * nodes_per_line_run;
+    }
+
     // Zeros density moments (NP, UP, UP_NP) before each push-and-scatter step.
     void reset_current()
     {
-#pragma omp parallel for
+        const index_t chunk = line_aligned_chunk();
+#pragma omp parallel for schedule(static, chunk)
         for (index_t i = 0; i < data_.size(); ++i) {
             NodeT& node = data_[i];
             node.NP     = 0.0;
@@ -247,15 +294,18 @@ template <class NodeT> class GridContainer
         }
     }
 
-    // Reduces per-thread density buffers into this grid in parallel (one OMP thread per cell).
+    // Reduces per-thread density buffers into this grid in parallel, each thread
+    // summing one line-aligned slice of cells over all the buffers. The buffers
+    // are only read here; each is written by its own thread alone.
     template <class DenstyGridType> void add_current(const std::vector<DenstyGridType>& local_grids)
     {
         using DensityNode = typename DenstyGridType::NodeType;
 
-        const size_t num_threads = local_grids.size();
-        const size_t num_cells   = data_.size();
+        const size_t  num_threads = local_grids.size();
+        const size_t  num_cells   = data_.size();
+        const index_t chunk       = line_aligned_chunk();
 
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static, chunk)
         for (index_t i = 0; i < num_cells; ++i) {
             // Temporary accumulator for thread results
             DensityNode thread_sum;
@@ -283,7 +333,7 @@ template <class NodeT> class GridContainer
 
     const NodeT& operator()(index_t x, index_t y, index_t z) const { return data_[(x * size_y_ + y) * size_z_ + z]; }
 
-    NodeT& at(index_t x, index_t y, index_t z) { return data_.at((x * size_y_ + y) * size_z_ + z); }
+    NodeT& at(index_t x, index_t y, index_t z) { return data_[checked_index(x, y, z)]; }
 
     size_t raw_size() const { return data_.size(); }
 
@@ -300,7 +350,7 @@ template <class NodeT> class GridContainer
         return (static_cast<size_t>(x) * size_y_ + y) * size_z_ + z;
     }
 
-    const NodeT& at(index_t x, index_t y, index_t z) const { return data_.at((x * size_y_ + y) * size_z_ + z); }
+    const NodeT& at(index_t x, index_t y, index_t z) const { return data_[checked_index(x, y, z)]; }
 
     void set(index_t x, index_t y, index_t z, const NodeT& cell) { at(x, y, z) = cell; }
 
@@ -310,6 +360,7 @@ template <class NodeT> class GridContainer
         size_y_ = new_size_y;
         size_z_ = new_size_z;
         data_.resize(size_x_ * size_y_ * size_z_);
+        particle_mass.reset();
     }
 
     void set_boundary_state(PIC::CellState new_state)
@@ -362,6 +413,27 @@ template <class NodeT> class GridContainer
     double length_z() const { return ((size_z_ - 1) * h_); }
 
   private:
+    // The bounds check behind at(). It tests the three indices, not the flat
+    // index they collapse into, because the flat index cannot tell an
+    // out-of-range axis from a valid cell: a y one past the end of its row is
+    // arithmetically the first cell of the next row, and std::vector::at() --
+    // which is all this check used to be -- hands it back without complaint.
+    // Only the last cell of the grid catches such an index at all, so the whole
+    // interior of the box silently returned a neighbour that the caller never
+    // asked for (docs/audits/Code_Audit_2026-09-05.md, 3).
+    //
+    // index_t is unsigned, so an index that was computed as negative arrives
+    // here as a very large number and fails the same test; that is why there is
+    // no separate check for it.
+    size_t checked_index(index_t x, index_t y, index_t z) const
+    {
+        if (x >= size_x_ || y >= size_y_ || z >= size_z_)
+            throw std::out_of_range("Grid::at: cell (" + std::to_string(x) + ", " + std::to_string(y) + ", "
+                                    + std::to_string(z) + ") is outside a grid of " + std::to_string(size_x_) + " x "
+                                    + std::to_string(size_y_) + " x " + std::to_string(size_z_) + " cells");
+        return (static_cast<size_t>(x) * size_y_ + y) * size_z_ + z;
+    }
+
     index_t                                         size_x_;
     index_t                                         size_y_;
     index_t                                         size_z_;

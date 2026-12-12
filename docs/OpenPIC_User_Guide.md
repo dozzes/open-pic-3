@@ -55,20 +55,20 @@ cmake --build build -j
 The Release executable is produced at:
 
 ```text
-build/bin/open-pic
+build/bin/Release/open-pic
 ```
 
 The Lua file path is relative to the current directory, not the repo root:
 
 ```bash
-./build/bin/open-pic sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM/main.lua
+./build/bin/Release/open-pic sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM/main.lua
 ```
 
 Or run it from inside the case directory:
 
 ```bash
 cd sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM
-/path/to/open-pic-3/build/bin/open-pic main.lua
+/path/to/open-pic-3/build/bin/Release/open-pic main.lua
 ```
 
 For an MPI-enabled Linux build, install OpenMPI first (or run
@@ -85,16 +85,18 @@ builds and the tradeoffs of the replicated-grid model.
 
 ### CMake build options
 
-All optional OpenPIC CMake switches are disabled by default, so the plain
-Release build shown above (no extra `-D` flags) is the production build:
+The plain Release build shown above (no extra `-D` flags) is the production
+build:
 
 | Option | Default | Use for | Production impact |
 |---|---:|---|---|
-| `OPENPIC_BUILD_TESTS` | `OFF` | Builds `openpic_tests` and enables CTest verification tests. | No effect on `open-pic.exe`; adds a separate test executable. |
-| `OPENPIC_ENABLE_MPI` | `OFF` | Builds MPI-capable OpenPIC. Required for `open-pic.exe -mpi ...`. | Adds MPI dependency and MPI code paths. Without `-mpi`, the executable still uses the single-process path. |
-| `OPENPIC_PROFILE_PARTICLE_PHASES` | `OFF` | Prints detailed timing blocks for particle phases and high-level simulation phases. | Profiling only. Do not use for production timing except controlled performance tests. |
-| `OPENPIC_PARTICLE_STATIC_SCHEDULE` | `OFF` | Replaces the particle half-step OpenMP loop schedule with `schedule(static)` for scaling experiments. | Can change performance characteristics. Treat as experimental until validated for production workloads. |
+| `OPENPIC_BUILD_TESTS` | `OFF` | Builds `openpic_tests` and enables the CTest verification tests. | No effect on `open-pic`; adds a separate test executable. |
+| `OPENPIC_ENABLE_MPI` | `OFF` | Builds the MPI-capable `open-pic_mpi`. Required for `-mpi`. | Adds the MPI dependency. Without `-mpi`, the executable uses the single-process path. |
+| `OPENPIC_PARTICLE_AUTO_SCHEDULE` | `ON` | OpenMP schedule of the particle loops chosen at run time: guided below 24 threads, static at 24 and more; `OMP_SCHEDULE` overrides it. | The production setting. The schedule used is printed at startup. |
+| `OPENPIC_PARTICLE_STATIC_SCHEDULE` | `OFF` | Fixes the particle-loop schedule to `schedule(static)` at build time. Takes effect only with `OPENPIC_PARTICLE_AUTO_SCHEDULE=OFF`. | A scaling experiment, not the production path. |
+| `OPENPIC_BENCHMARK_TIMINGS` | `OFF` | Prints machine-readable stage timings (`OPENPIC_BENCHMARK_V1`): density reset, particle half and full steps, collection, finalization, diagnostics. | Profiling only; adds timer calls around the stages. |
 | `OPENPIC_NATIVE_ARCH` | `ON` | GCC/Clang builds only (no effect on MSVC, which always builds with `/arch:AVX2`): adds `-march=native`. | Maximizes throughput but makes the binary's numerical results machine-dependent. Disable for verification/validation runs that must reproduce bit-for-bit across hosts. |
+| `OPENPIC_LLVM_OPENMP_LIBRARY` | `libomp` | MSVC builds: LLVM OpenMP import library name or absolute path. | The DLL must come from the same toolset. |
 
 MPI build on Windows:
 
@@ -112,30 +114,26 @@ cmake -S . -B build-mpi \
 cmake --build build-mpi -j
 ```
 
-OpenMP profiling build. Windows (`^` continues the line in cmd.exe):
+Timing build. Windows (`^` continues the line in cmd.exe):
 
 ```text
-cmake -S . -B build-omp-profile ^
-  -DOPENPIC_PROFILE_PARTICLE_PHASES=ON ^
-  -DOPENPIC_PARTICLE_STATIC_SCHEDULE=ON ^
+cmake -S . -B build-timings ^
+  -DOPENPIC_BENCHMARK_TIMINGS=ON ^
   -DOPENPIC_ENABLE_MPI=OFF
-cmake --build build-omp-profile --config Release
+cmake --build build-timings --config Release
 ```
 
 Linux (`\` continues the line in the shell):
 
 ```bash
-cmake -S . -B build-omp-profile \
-  -DOPENPIC_PROFILE_PARTICLE_PHASES=ON \
-  -DOPENPIC_PARTICLE_STATIC_SCHEDULE=ON \
+cmake -S . -B build-timings \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DOPENPIC_BENCHMARK_TIMINGS=ON \
   -DOPENPIC_ENABLE_MPI=OFF
-cmake --build build-omp-profile --config Release
+cmake --build build-timings -j
 ```
 
-Do not mix profiling builds with production baselines. The profiling code is
-compiled out unless `OPENPIC_PROFILE_PARTICLE_PHASES=ON`, but when enabled it
-adds timers and log output. `OPENPIC_PARTICLE_STATIC_SCHEDULE=ON` is also a
-deliberate performance experiment, not the default production path.
+Do not mix timing builds with production baselines.
 
 ### Runtime OpenMP setting
 
@@ -153,7 +151,7 @@ Linux:
 
 ```bash
 export OMP_NUM_THREADS=16
-build/bin/open-pic main.lua
+build/bin/Release/open-pic main.lua
 ```
 
 On a 24-thread workstation, `16` is the recommended setting. `24` is a bit
@@ -171,22 +169,24 @@ cmake --build build-tests --config Release --target openpic_tests
 ctest --test-dir build-tests -C Release --output-on-failure
 ```
 
-The first test target is `openpic_tests`. It currently checks:
+The test target is `openpic_tests`. Its checks include:
 
-- **Particle push:** Boris pusher in a uniform electric field against the
-  analytic velocity update; Boris pusher in a uniform magnetic field for
-  speed conservation.
-- **Deposition/gather:** CIC scatter weight conservation for `NP`, `UP`, and
-  `UP_NP`; NGP and quadratic TSC gather/deposit consistency on the staggered
-  grid; partition-of-unity of the gather weights; face-velocity scatter.
-- **Field solvers:** FDTD curl dispersion symbol; the Faraday update
-  preserves div(B) = 0; PSTD plane-wave Faraday derivative against the
-  analytic spectral derivative.
-- **Linear algebra / FFT:** Thomas tridiagonal solve vs. dense solve;
-  pocketfft complex-to-complex round trip.
-- **Infrastructure:** grid index/centering conventions (`to_idx`); RNG range
-  utility; MPI serial-mode defaults and no-op density reduction; a full
-  single-process `simulate()` smoke run.
+- **Particle push:** Boris pusher against the analytic velocity update in
+  uniform fields.
+- **Deposition/gather:** CIC, NGP and TSC deposit/gather consistency on the
+  staggered grid, weight conservation and partition of unity.
+- **Field solvers:** FDTD curl dispersion symbol; div(B) preservation by the
+  Faraday update; PSTD plane-wave Faraday derivative; the field substep and
+  time-integrator paths.
+- **Ohm's law operators:** the work identities of the paired operators and
+  their native configuration guards.
+- **Electron closures:** resistivity, heat solver and closure validation.
+- **Checkpoint:** a resumed run reproduces the uninterrupted run bit for bit.
+- **Infrastructure:** grid index/centering conventions; RNG utilities; MPI
+  serial-mode defaults; single-process `simulate()` smoke runs.
+
+Some tests read fixtures from `tests/fixtures/`; the build passes the source
+directory to the executable, so run it through `ctest` or from the build tree.
 
 ### Run verification benchmark tasks
 
@@ -202,12 +202,12 @@ build\bin\Release\open-pic.exe sim\tasks\04_VERIFICATION\UNIFORM_EQUILIBRIUM\mai
 Linux:
 
 ```bash
-build/bin/open-pic sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM/main.lua
+build/bin/Release/open-pic sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM/main.lua
 ```
 
 Then inspect the resulting `diag/*.dat` files in that task's own directory
 (see [Diagnostics](#11-diagnostics)) against the expectation described for
-that case below. All 13 cases are single-process only (`verify.run()`
+that case below. All cases are single-process only (`verify.run()`
 enforces this) and most complete in seconds; `ION_BEAM_RESONANT` is the
 exception (tens of thousands of steps, on the order of hours).
 
@@ -366,20 +366,27 @@ For thread-count-vs-wall-time trade-offs (as opposed to memory), see
 
 ## 5. Run Directory Layout
 
-A run directory usually contains:
+A case is a directory holding one `main.lua`. The case is launched from that
+directory, because the relative entries the deck adds to `package.path`
+(`../../../lib/groups/?.lua;../../../lib/?.lua`) are resolved against the
+current directory. The shared library in `sim/lib/` is not copied into the
+case.
+
+A finished run leaves these files beside `main.lua`:
 
 ```text
-main.lua          Main physical and numerical setup
-bound_cond.lua    Boundary-condition callbacks
-em_field.lua      Initial electromagnetic field setup
-parts_count.lua   Particle count helpers
-print_mpi.lua     MPI-aware printing helpers
-utils.lua         Utility functions
-run.bat           Local launch script
-diag/             Grid diagnostics
+lua_params.txt       every derived and stated parameter, as the run used it
+opic_config.txt      the engine's own configuration dump
+energy.txt           normalized energy balance
+energy_kin.txt       particle kinetic energy per group, per save step
+div_b.txt            div(B) history (with save_divb_diagnostics = true)
+whistler_margin.txt  whistler stability margin
+opic_trace.log       engine trace (opic_trace_<rank>.log under MPI)
+checkpoint.opic      written only by a session stopped with -stop-at/-stop-after
+diag/                grid slices and particle files
 ```
 
-The code writes diagnostic files such as:
+The grid slices are named `{group}_{x|y|z}_{node}_grd_{step}.dat`, for example:
 
 ```text
 diag/all_z_27_grd_0000.dat
@@ -387,195 +394,159 @@ diag/backgr_z_27_grd_0000.dat
 diag/cloud_z_27_grd_0000.dat
 ```
 
-`all_*` diagnostics contain moments of all particles. Group-specific files, such as `backgr_*` and `cloud_*`, contain moments for individual particle groups.
+`all_*` files contain moments of all particles; `backgr_*` and `cloud_*` (the
+group names the case chose) contain the moments of one group. A case that asks
+for the whole box (`grid_output = "volume"`) gets one
+`{group}_xyz_grd_{step}.dat` per group, packed into `<step>.7z` at each save
+step.
 
 ## 6. Lua Configuration
 
 OpenPIC simulations are configured entirely in Lua; there is no other input
 format. Two workflows exist:
 
-- **Production workflow** (`require("sim_core").run()`): used for physical
-  scenario cases such as the cloud-in-background-plasma template in
-  `sim/lib/main.lua`. Grid spacing `h` and time step `tau` are *derived*
-  from physical resolution parameters (Larmor radius, CFL/cyclotron
-  stability limits) rather than set directly.
-- **Verification workflow** (`require("verification_common").run()`, in
-  `sim/tasks/04_VERIFICATION/lib/verification_common.lua`): used for the
-  test cases under `sim/tasks/04_VERIFICATION/`. Grid spacing `h` is a
-  direct input parameter; `tau` is auto-computed from stability limits
-  unless overridden via `params.tau`. This workflow is single-process only.
+- **Production workflow** (`require("sim_core").run(state)`, modules in
+  `sim/lib/groups/`): used by the cases in `sim/tasks/MPI_Tests/` and in the
+  examples submodule. The case fills one table, `state`, with the physical
+  setup; the library derives the grid step, the time step and the box from it.
+  The full reference is [sim/lib/groups/README.md](../sim/lib/groups/README.md);
+  the field list with defaults is `sim/lib/groups/state_schema.lua`.
+- **Verification workflow** (`require("verification_common").run({...})`, in
+  `sim/tasks/04_VERIFICATION/lib/verification_common.lua`): used by the test
+  cases under `sim/tasks/04_VERIFICATION/`. The grid step `h` and the node
+  count are direct inputs; `tau` is computed from the stability limits unless
+  `tau` is given. This workflow is single-process only. A minimal example is
+  in [Configuration](../README.md#configuration).
 
-The groups below use the parameter names from `sim/lib/main.lua`
-(production workflow); the verification workflow's `verify.run({...})`
-table uses the same names for the parameters it exposes — see the minimal
-example in [Configuration](../README.md#configuration).
+The rest of this section describes the production workflow.
 
-### Case label
-
-```lua
-case_name = "Case A: cold electrons, stationary background, FDTD solver"
-```
-
-Human-readable label used to identify output; has no effect on the physics.
-
-### Background plasma
+### A complete case
 
 ```lua
-backgr_mi   = 1 * cgs.mp   -- background ion mass
-backgr_dens = 1.0e+15      -- background ion number density [cm^-3]
-backgr_Z    = 1            -- background ion charge number
+package.path = package.path .. ";../../../lib/groups/?.lua;../../../lib/?.lua"
+local cgs = require("cgs")
 
-backgr_flow_Ma_x = 0.0     -- background drift velocity, in units of V_A0
-backgr_flow_Ma_y = 0.0
-backgr_flow_Ma_z = 0.0
+local state = {}
+
+state.case_name          = "MA2_D44_UNIF_THERM"
+state.magnetic_field     = { B0 = { x = 0.0, y = 0.0, z = 100.0 } }  -- Gauss
+state.magnetic_field_alg = MagneticFieldAlg.FDTD
+state.electrons          = "thermal"
+state.h_over_RL          = 0.1          -- ten cells per beam Larmor radius
+
+state.groups = {
+    {
+        name = "cloud", role = "beam",
+        mi = 1 * cgs.mp, Z = 1,
+        macro_on_step = 3, macro_packing = "lattice", jitter_enabled = false,
+        config = {
+            geometry      = "ellipsoid",
+            particles_num = 6.0e+18,      -- physical ions
+            Ma            = 2.0,          -- surface speed / V_A0
+            Rx = 5.76, Ry = 5.76, Rz = 5.76,  -- semi-axes [cm]
+        },
+    },
+    {
+        name = "backgr", role = "background",
+        mi = 1 * cgs.mp, Z = 1,
+        macro_on_step = 1, macro_packing = "lattice", jitter_enabled = false,
+        config = {
+            geometry = "uniform_lattice",
+            density  = 1.0e+15,           -- ions per cm^3
+            flow_Ma  = { x = 0.0, y = 0.0, z = 0.0 },
+        },
+    },
+}
+
+local physics = require("physics")
+physics.derive_scales(state)   -- h, tau, V_A0, Larmor and braking radii
+
+state.braking_times   = 0.8    -- run length in braking times of the beam
+state.save_time_steps = 10
+
+require("sim_core").run(state)
 ```
 
-All-zero flow gives a stationary background. A nonzero `backgr_flow_Ma_x`
-gives a flowing background (e.g. `8` for a solar-wind-like super-Alfvenic
-flow) — see [Stationary and Flowing
-Backgrounds](#10-stationary-and-flowing-backgrounds). Particle injection at
-the inflow boundary is currently implemented only for X-directed flow.
+This is `sim/tasks/MPI_Tests/MA2_D44_UNIF_THERM/main.lua` without its step cap.
 
-### External magnetic field
+### What the case states, and when
 
-```lua
-Bz0 = 100.0   -- background magnetic field [Gauss], along Z
-```
+Every engine setting goes through `state`. The schema rejects a field it does
+not know, so a misspelt setting stops the run before it starts instead of being
+ignored. Writing to `pic_parameters` after `run()` is an error.
 
-The Alfven speed `V_A0` used throughout the case (Mach number
-normalization, resolution formulas) is derived from `Bz0` and
-`backgr_dens`.
+Fields that the scale derivation reads (`groups`, `magnetic_field`,
+`magnetic_field_alg`, `electrons`, the grid step, `tau_factor`,
+`field_substeps`) are stated before `physics.derive_scales(state)`; changing
+one of them afterwards is refused. The run length can be stated only after the
+derivation, because the braking time exists only then. All other fields may be
+set at any point before `run(state)`.
 
-### Plasma cloud
+### Scenario fields
 
-```lua
-cloud_mi       = 1 * cgs.mp   -- cloud ion mass
-cloud_ions_num = 6.0e+18      -- total number of real (physical) ions in the cloud
-cloud_Z        = 1            -- cloud ion charge number
-Ma             = 2.0          -- Alfven Mach number: cloud_v_max / V_A0
-```
+| Field | Default | Meaning |
+|---|---|---|
+| `case_name` | required | Label written to the logs |
+| `groups` | required | List of particle groups, see [Particle Groups](#8-particle-groups) |
+| `magnetic_field` | required | Ambient field block: `{ B0 = {x=,y=,z=} }` for a uniform field, or a `shape` (`dipole_pole`, `dipole_equator`, `planet_dipole`, `planet_dipole_imf`, `center_magnetic_dipole_field`, `coils`) with its own fields |
+| `magnetic_field_alg` | required | `MagneticFieldAlg.FDTD` (reference) or `MagneticFieldAlg.PSTD` (experimental) |
+| `electrons` | required | `"cold"`, `"thermal"` or `"isothermal"`, see [Electron Model](#7-electron-model) |
+| `h_over_RL`, `h_over_di`, `h` | one is required | The grid step as a fraction of the smallest beam Larmor radius, as a multiple of the background ion inertial length, or in cm |
+| `braking_times` or `duration` | one is required | Run length in braking times of the first-braking beam, or in seconds |
+| `nodes_x`, `nodes_y`, `nodes_z` | derived | Odd node counts; all three are stated together or none. When omitted the box is the smallest cube that holds the farthest-reaching plasma for the stated duration |
+| `max_time_steps` | none | Cap on the step count for test runs; the environment variable `OPENPIC_MAX_STEPS` sets the same cap without editing the deck |
+| `tau_factor` | `0.2` | Safety factor of the time step |
+| `field_substeps` | `1` | Field advances per ion half step, an integer or `"auto"` (the smallest count that removes the whistler limit from the ion step) |
+| `field_time_integrator` | engine default | `FieldTimeIntegrator.MidpointPredictorCorrector` or `FieldTimeIntegrator.SSPRK3` |
+| `scatter_alg` | `ScatterAlg.Standard` | Particle shape for deposit and gather: `Standard` (CIC), `NGP` or `TSC` |
+| `ohm_law` | `OhmLaw.Standard` | Spatial form of the motional term of Ohm's law: `OhmLaw.Standard`, `OhmLaw.AdjointA2` or `OhmLaw.Pair`; the last two are experimental |
+| `density_floor` | `0.3` | Smallest density a cell may hold, as a fraction of the background |
+| `density_floor_rule` | `"min_density"` | `"min_density"` (one floor for the run) or `"local_cfl"` (per-cell floor from the Alfvén Courant condition) |
+| `freeze_empty_cell_field` | `true` | Zero E on the faces of a floored cell, which freezes B there |
+| `resistivity` | closure value | Constant resistivity term of Ohm's law |
+| `hyper_resistivity` | `0` | Coefficient of the fourth-order magnetic damping applied once per ion step |
+| `electron_thermal_diffusivity` | `0` | Electron heat diffusivity (thermal electrons only) |
+| `grid_output` | `"z"` | What a save step writes: `"z"`, `"xz"`, `"z=120"`, `"volume"`, a list of these, or `"none"` |
+| `save_time_steps` | `10` | Save every N steps; the last step is always saved |
+| `save_particle_diagnostics` | `true` | Master switch for the per-group particle files |
+| `save_energy_budget` | `false` | Native particle/field work ledger (restricted to the configurations listed in the groups README) |
+| `save_divb_diagnostics` | `false` | div(B) history in `div_b.txt` |
+| `random_seed` | `42` | Seed of the particle jitter |
+| `verbosity_level` | `1` | Console output, see [Console verbosity](#console-verbosity) |
 
-This block is specific to the cloud-expansion example scenario; other Lua
-scenarios can omit it and populate particle groups differently — see
-[Particle Groups](#8-particle-groups).
+The Spitzer controls (`Spitzer_eta_floor_mult`, `Spitzer_eta_ceil_mult`,
+`Spitzer_Te_smooth_passes`, `eta_constant`), the explicit
+`resistive_closure` table, the kappa friction closure (`kappa_friction`,
+`kappa_vacuum_gate`), the curl modifications (`isotropic_curl_enabled`,
+`curl_grid_filter_*`), the experimental Ohm variants (`ohm_experimental_*`)
+and the remaining diagnostics are described in
+[sim/lib/groups/README.md](../sim/lib/groups/README.md). Which of these
+settings may be combined is decided in `Parameters::is_valid`
+(`src/config/config.cpp`): some pairs are refused, some are warned and ignored.
 
 ### Algorithm selection
 
+The particle shape is chosen per run and is used for both deposit and gather on
+every staggered component:
+
 ```lua
-magnetic_field_alg = MagneticFieldAlg.FDTD   -- or MagneticFieldAlg.PSTD
-cold_electrons_enabled = true                -- false enables Spitzer resistivity + heat conduction
-cloud_jitter_enabled  = false                -- randomize macroparticle lattice positions
-backgr_jitter_enabled = false
-pstd_quick_test_steps = nil                  -- cap step count for a PSTD sanity check; nil = full run
+state.scatter_alg = ScatterAlg.TSC
 ```
 
-See [PSTD status](#pstd-status) for FDTD-vs-PSTD guidance, [Electron
-Model](#7-electron-model) for the cold/finite-temperature electron closure,
-and [Console verbosity](#console-verbosity) for
-`pic_config.set_verbosity_level()`.
+`ScatterAlg.Standard` (CIC) is the default. A sub-cell translation of a beam
+relative to the grid is a property of the beam (`config.center_shift_h`, in
+cells), so it can be combined with any shape.
 
-### Resolution parameters
-
-```lua
-points_on_RL = 10   -- grid cells per ion Larmor radius (minimum ~5, production ~10)
-h_R0 = 4.0           -- initial cloud radius, in grid steps
-break_times = 4.0    -- simulated duration, in magnetic braking times T_b = R_b / V_max
-
-cloud_parts_on_step  = 25   -- macroparticles per grid step per axis, cloud
-backgr_parts_on_step = 4    -- macroparticles per grid step per axis, background
-```
-
-In this workflow, `h` and `tau` are not set directly — they are derived
-from these resolution parameters plus the CFL and cyclotron stability
-limits (see `sim/lib/physics.lua`). The verification workflow instead
-takes `h` as a direct parameter (`nodes`/`h` in `verify.run({...})`) with
-`tau` auto-computed unless overridden.
-
-Particle count scales as `parts_on_step^3` times the populated volume, so
-it grows quickly — this is the main memory/cost knob; see [Hardware
-Requirements](#4-hardware-requirements).
-
-### Launching the run
+The magnetic-field update is selected as:
 
 ```lua
-require("sim_core").run()
-```
-
-Calls, in order: physics derivation (resolution -> `h`/`tau`, normalization
-constants) -> particle initialization -> field initialization -> the main
-time-stepping loop -> diagnostic output.
-
-### Electron closure overrides
-
-Three electron-fluid closure coefficients — resistivity `eta`, heat
-conduction `chi`, interspecies friction `kappa` — have physically-motivated
-defaults assigned inside `run()`. Overrides only take effect if set AFTER
-the `require("sim_core").run()` call:
-
-```lua
-pic_parameters.Spitzer_eta_floor_mult = 1.0             -- floor eta at base_eta above Te_ref
-pic_parameters.Spitzer_Te_ref = 0.0                      -- diagnostic: constant eta everywhere
-pic_parameters.electron_thermal_conductivity = 1.93e+5   -- physical Spitzer chi at Te=1eV, n=1e15 cm^-3
-pic_parameters.kappa_friction = 0.1                       -- legacy interspecies-friction closure
-pic_parameters.kappa_B_ref    = Bz0
-```
-
-`kappa_friction`/`kappa_B_ref` together replace the Spitzer `eta` model
-entirely, rather than composing with it. Full derivations and measured
-effects: `sim/lib/README.md`, section "Electron closure parameters".
-
-### Numerical parameters
-
-```lua
-h                         -- grid spacing
-tau                       -- time step
-pic_parameters.time_steps
-pic_parameters.save_time_steps
-pic_parameters.dens_cutoff
-```
-
-Particle pushing and scattering are selected through Lua-bound enums:
-
-```lua
-pic_parameters.push_method = ParticlePushAlg.Boris
-pic_parameters.scatter_method = ScatterAlg.Standard
-```
-
-`ScatterAlg.Standard` is the historical CIC particle shape. For controlled
-hybrid cancellation-error studies, select NGP consistently for deposition and
-field gathering through the case runner:
-
-```lua
-require("sim_core").run({ scatter_alg = ScatterAlg.NGP })
-```
-
-For a smoother quadratic particle shape with three-point support, use:
-
-```lua
-require("sim_core").run({ scatter_alg = ScatterAlg.TSC })
-```
-
-The selection applies separately on each staggered C-grid component and uses
-the same shape for deposit and gather; CIC remains the default for all
-existing cases. A controlled translation relative to the grid can be combined
-with any shape:
-
-```lua
-require("sim_core").run({
-    scatter_alg = ScatterAlg.TSC,
-    cloud_center_shift_h = { x = 0.25, y = 0.25, z = 0.0 },
-})
-```
-
-The magnetic-field update can be selected as:
-
-```lua
-magnetic_field_alg = MagneticFieldAlg.FDTD
+state.magnetic_field_alg = MagneticFieldAlg.FDTD
 -- or
-magnetic_field_alg = MagneticFieldAlg.PSTD
+state.magnetic_field_alg = MagneticFieldAlg.PSTD
 ```
 
-Use FDTD as the reference production method unless a PSTD-specific comparison is being performed.
+Use FDTD as the reference production method unless a PSTD-specific comparison
+is being performed.
 
 ### PSTD status
 
@@ -586,8 +557,7 @@ because it replaces the finite-difference curl with a spectral derivative.
 Important limitations:
 
 - PSTD uses global FFTs and is therefore non-local.
-- PSTD usually requires a smaller time step (`PSTD_tau`) than FDTD production
-  tasks.
+- PSTD usually requires a smaller time step than FDTD production tasks.
 - In MPI replicated-grid mode, every rank performs the full FFT on the full
   grid, so PSTD is not a good production MPI solver.
 - PSTD has kernel-level verification coverage, but not yet a full production
@@ -600,16 +570,41 @@ openpic_tests: pstd_plane_wave_Faraday_derivative
 ```
 
 This unit test initializes a sinusoidal `Ez(y + h/2)` mode and checks that the
-PSTD Faraday half-step updates `Bx` with the analytic spectral derivative.
-There is no Lua-level PSTD baseline smoke case in this repository; PSTD
-coverage is currently limited to the kernel-level unit test above, so do not
-treat PSTD as validated at the whole-simulation level yet.
+PSTD Faraday half-step updates `Bx` with the analytic spectral derivative. The
+case `sim/tasks/MPI_Tests/MA2_D44_UNIF_COLD_PSTD` runs PSTD for two steps in the
+serial-versus-MPI check; it compares two runs of the same solver and does not
+validate PSTD against FDTD.
+
+### Launching the run
+
+```text
+open-pic [-mpi] [-check-input] [-stop-at HH:MM | -stop-after HOURS] [-stop-after-step N] [-resume] main.lua
+```
+
+| Option | Meaning |
+|---|---|
+| `-mpi` | Run under MPI (launch with `mpiexec`/`mpirun`) |
+| `-check-input` | Execute and validate the setup, then exit without time steps |
+| `-stop-at HH:MM` | At that local time finish the step, write `checkpoint.opic` and exit |
+| `-stop-after HOURS` | The same, that many hours after the start |
+| `-stop-after-step N` | The same, after step N of the run |
+| `-resume` | Continue from `checkpoint.opic` in the current directory |
+
+With a stop or resume option, Ctrl+C writes the checkpoint after the current
+step; a second Ctrl+C exits at once. A resumed run makes the same steps the
+uninterrupted run would have made. The resume reruns the case script and
+refuses to continue if the configuration differs in anything other than the
+number of steps, or if the executable or a Lua module loaded from a file has
+changed. Checkpointing is not available with `-mpi`.
+
+`require("sim_core").run(state)` validates `state`, builds the grid, registers
+the callbacks, prepares the parameter log, places the particles, initializes the
+field and then starts the time loop.
 
 ### Console verbosity
 
-`pic_config.set_verbosity_level(level)`, called before `require("sim_core").run()`,
-controls per-step console output only — it has no effect on diagnostic files.
-Only MPI rank 0 prints.
+`state.verbosity_level` controls per-step console output only; it has no effect
+on diagnostic files. Only MPI rank 0 prints.
 
 | Level | Output |
 |-------|--------|
@@ -631,54 +626,77 @@ Level 2 additionally prints lines like this between progress updates:
 
 ## 7. Electron Model
 
-The electron model can be configured as a cold-electron reference or as a finite-temperature electron fluid.
-
-Cold-electron reference:
-
-```lua
-cold_electrons_enabled = true
-pic_parameters.resistivity = 0.0
-pic_parameters.electron_thermal_conductivity = 0.0
-```
-
-Finite-temperature electrons:
+The electrons are a massless fluid. The case names the closure they are carried
+with:
 
 ```lua
-cold_electrons_enabled = false
-pic_parameters.electron_thermal_conductivity = 1e-12 * (h*h) / tau
+state.electrons = "cold"        -- no electron pressure, Te = 0, no resistivity
+state.electrons = "thermal"     -- a 1 eV fluid with Spitzer resistivity and the
+                                -- electron pressure gradient that goes with it
+state.electrons = "isothermal"  -- Te = electron_temperature_eV everywhere for the
+                                -- whole run: pressure gradient k_B Te grad n, no
+                                -- energy equation, only the resistivity stated
+state.electron_temperature_eV = 10.0   -- read by "isothermal" only
 ```
 
-For thermal transport scans, useful values are:
+The closure supplies the resistivity a case leaves unstated: zero for cold
+electrons, the Spitzer value for thermal ones. A case may state its own
+`resistivity` with either closure; the usual reason is a resistivity sized on
+the cell to remove a current layer thinner than the grid, not a physical
+collision rate.
+
+For thermal electrons the heat diffusivity is a separate setting and is zero
+unless stated:
 
 ```lua
-0.0
-1e-12 * (h*h) / tau
-1e-11 * (h*h) / tau
-5e-11 * (h*h) / tau
+state.electrons = "thermal"
+state.electron_thermal_diffusivity = 0.0
 ```
 
-The heat-conductivity coefficient should be treated as a controlled model parameter and kept fixed within a single production case.
+A negative resistivity, diffusivity or friction coefficient is refused. The
+Spitzer bounds, the temperature smoothing and the kappa friction closure are
+described in [sim/lib/groups/README.md](../sim/lib/groups/README.md).
 
 ## 8. Particle Groups
 
-Particle groups are created in Lua:
+Particle groups are the entries of `state.groups`. Each group has two levels.
+The top level states the ion species and how it is sampled; `config` states the
+physical state the group starts in.
 
-```lua
-pic_particle_groups:create_group("backgr", 1.0, 1.0, Diagnostics.save_grid_values)
-pic_particle_groups:create_group("cloud",  1.0, 1.0, Diagnostics.save_grid_values)
-```
+| Group field | Meaning |
+|---|---|
+| `name` | Label for logs and output files |
+| `role` | `"background"` (exactly one group; sets V_A0, c/ω_pi and the normalizations; open walls) or `"beam"` (any number; placed at the box center) |
+| `mi`, `Z` | Mass of one physical ion in grams, and its charge state |
+| `macro_on_step` | Macroparticles per cell edge |
+| `macro_packing` | `"lattice"` (default) or `"shells"` |
+| `jitter_enabled` | Random offset of up to half the macroparticle spacing |
+| `save_particles` | Write this group's particle file on save steps |
+| `config` | Initial state, see below |
 
-A moving or reservoir-like background can be marked explicitly:
+| `config` field | Group | Meaning |
+|---|---|---|
+| `geometry` | all | `"ellipsoid"` or `"cone"` (beam), `"uniform_lattice"` (background) |
+| `temperature_eV` | all | Ion temperature; zero by default |
+| `particles_num` | beam | Number of physical ions |
+| `Ma` | beam | Speed in units of V_A0 (surface speed for radial motion) |
+| `Rx`, `Ry`, `Rz` | beam | Semi-axes in cm |
+| `motion` | beam | `"radial"` (default, homologous expansion) or `"directed"` |
+| `axis` | beam | `"x"`, `"y"`, `"z"`, optionally signed; default `"z"` |
+| `cone_tip_ratio` | beam | Cone only: tip cross-section relative to the base |
+| `center_shift_h` | beam | `{x=,y=,z=}` sub-cell shift off the box center, in cells |
+| `density` | background | Ions per cm³ |
+| `flow_Ma` | background | Drift velocity in units of V_A0, `{x=,y=,z=}` |
 
-```lua
-pic_particle_groups:set_boundary_kind("backgr", BoundaryKind.FlowBackground)
-```
-
-This lets boundary-condition callbacks treat the background group differently from ordinary particle groups without hard-coding group names in C++.
+Beam shapes, soft edges and deliberate mode seeds are described in
+[sim/lib/groups/README.md](../sim/lib/groups/README.md).
 
 ## 9. Boundary Conditions
 
-Boundary conditions are implemented as Lua callbacks called from C++:
+Boundary conditions are implemented as Lua callbacks called from C++. The
+production workflow registers them in `sim/lib/groups/callbacks.lua` and
+`sim/lib/groups/bound_cond.lua`; the case does not write them. They find the
+background group by its role, not by its name.
 
 ```lua
 on_set_boundary_NP()
@@ -709,89 +727,86 @@ Lua boundary conditions should set physical values. In particular, `NP` should b
 
 ## 10. Stationary and Flowing Backgrounds
 
-A stationary background is selected by:
+A stationary background has a zero drift:
 
 ```lua
-backgr_flow_Ma_x = 0.0
-backgr_flow_Ma_y = 0.0
-backgr_flow_Ma_z = 0.0
+config = { geometry = "uniform_lattice", density = 1.0e+15,
+           flow_Ma = { x = 0.0, y = 0.0, z = 0.0 } }
 ```
 
 A flowing background along X is selected by:
 
 ```lua
-backgr_flow_Ma_x = 0.1
-backgr_flow_Ma_y = 0.0
-backgr_flow_Ma_z = 0.0
+config = { geometry = "uniform_lattice", density = 1.0e+15,
+           flow_Ma = { x = 7.25, y = 0.0, z = 0.0 } }
 ```
 
-For a flowing background, background particles must be replenished at the inflow boundary. In the current Lua setup, particle injection is implemented for X-directed flow. If all background velocity components are zero, the injection function returns immediately and no new particles are added.
+For a flowing background, background particles are replenished at the inflow
+boundary. Injection is implemented for X-directed flow. A background with a
+nonzero `temperature_eV` is refilled through all faces.
 
 ## 11. Diagnostics
 
-All diagnostic output is plain tab-separated text (`std::ofstream`/`fwrite`,
-one header row plus one row per grid node or particle) — there is no
-binary, HDF5, VTK, or comma-separated output. Files are written directly
-into `diag/` inside the run directory, one file per group/plane/snapshot;
-there is no single combined output file.
+Grid and particle diagnostics are tab-separated text with one header row
+(`std::ofstream`/`fwrite`); there is no HDF5, VTK or comma-separated output.
+Files are written into `diag/` inside the run directory, one file per
+group/plane/snapshot. The checkpoint (`checkpoint.opic`) is the only binary
+file, and only the same executable reads it.
 
 ### Dump frequency
 
 A dump is written on time step `n` whenever `n % save_time_steps == 0`, plus
-always on the final step (`n == time_steps`). `save_time_steps` is a
-top-level Lua parameter (`pic_parameters.save_time_steps` /
-`save_time_steps` in `verify.run({...})`); see [Numerical
-parameters](#numerical-parameters).
+always on the final step. `save_time_steps` is a field of `state` (production
+workflow) or of `verify.run({...})` (verification workflow).
 
 ### Grid files
 
-Naming: `{group}_grd_{step:0N}.dat` for a whole-grid dump
-(`save_whole_grid = true`), or `{group}_{x|y|z}_{level}_grd_{step:0N}.dat`
-for a single-plane dump (`save_grid_x_plains` / `_y_plains` / `_z_plains`),
-e.g. `all_z_27_grd_0000.dat` is the Z=27 plane of the `all` group at step
-0. `{step:0N}` is zero-padded to the width of `time_steps`. `{group}` is
-`all` for the whole-simulation moments, or a particle group name (e.g.
-`backgr`, `cloud`) for per-group moments — see [Particle
-Groups](#8-particle-groups).
+Naming: `{group}_{x|y|z}_{node}_grd_{step}.dat` for a slice, and
+`{group}_xyz_grd_{step}.dat` for the whole box (`grid_output = "volume"`). For
+example, `all_z_27_grd_0000.dat` is the Z = 27 slice of the `all` group at step
+0. `{step}` is zero-padded to the width of the step count. `{group}` is `all`
+for the moments of all particles, or a group name for the moments of one group.
+
+A bare direction in `grid_output` (`"z"`) cuts the slice through the center of
+the first beam, or through the box center when there is no beam; `"z=120"`
+names the node.
 
 Column layout (one header row, then one row per grid node):
 
 ```text
-X Y Z NP B Bx By Bz E Ex Ey Ez div(E) UP UPx UPy UPz Ma UE UEx UEy UEz Te c_Wpi
+X Y Z NP B Bx By Bz E Ex Ey Ez div(E) UP UPx UPy UPz Ma UE UEx UEy UEz Te_K c_Wpi
 ```
 
-Typical quantities:
+The components are interpolated to the node, so the moduli `B`, `E`, `UP` and
+`UE` are lengths of vectors at one point.
 
 - `NP`: ion density normalized by the reference density.
 - `B`, `Bx`, `By`, `Bz`: magnetic field normalized by the reference field.
 - `E`, `Ex`, `Ey`, `Ez`: electric field normalized by the reference field scale.
 - `div(E)`: diagnostic normalized as `div(E)/(E_scale/L_scale)`.
-- `UP`: ion fluid velocity.
+- `UP`: ion fluid velocity; `Ma` is the local Alfvén Mach number.
 - `UE`: electron fluid velocity.
-- `Te`: electron temperature normalized by the reference electron temperature.
-- `c_Wpi`: ion inertial length estimate.
+- `Te_K`: electron temperature in kelvin.
+- `c_Wpi`: local ion inertial length normalized by the length scale.
 
 For boundary checks, inspect the first and last saved grid layers in `X` and `Y`. In a stationary-background cold-electron run, edge `NP` should remain close to unity and edge `UPx` should remain close to zero.
 
 ### Particle files
 
-Naming: `{group}_parts_{step:0N}.dat`, written for any particle group whose
-diagnostics flags include `save_positions`, plus `all_parts_{step:0N}.dat`
-when `save_all_particles = true`. Unlike the grid files, particle files
-have **no header row** — columns are, in order:
+Naming: `{group}_parts_{step}.dat`, written for a group with
+`save_particles = true` while `save_particle_diagnostics` is on. Columns, with
+one header row:
 
 ```text
 X Y Z V Vx Vy Vz B Bx By Bz E Ex Ey Ez
 ```
 
-(position, speed and velocity components, local field magnitude and
-components at the particle's position). Inactive (removed/absorbed)
-particles are skipped, so row count can be less than the particle count at
-`t=0`.
+(position, speed and velocity components, field magnitude and components at
+the particle's position). Inactive (removed or absorbed) particles are skipped,
+so the row count can be less than the particle count at `t = 0`.
 
-Marker-particle files (`{marker_set}_markers_{step:0N}.dat`, for particles
-tracked individually via `MarkerParticles`) use the same column set but
-**do** include a header row.
+Marker-particle files (`{marker_set}_markers_{step}.dat`, for particles tracked
+individually via `MarkerParticles`) use the same columns and header.
 
 ### Tools
 
@@ -802,31 +817,38 @@ tracked individually via `MarkerParticles`) use the same column set but
 - `tools\Run-MpiTaskGridChecks.ps1` — compares single-process output against
   MPI output for the same case; see [Regression Testing
   MPI](#regression-testing-mpi).
+- `tools\Run-VerificationBenchmarks.ps1` — runs the verification cases and
+  unpacks their archived grid steps.
 
-There is currently no bundled plotting or format-conversion tool; the
-tab-separated `.dat` files are read directly with any tool that accepts a
-whitespace-delimited table with a header row (grid files) or without one
-(particle files) — e.g. `numpy.loadtxt`, `pandas.read_csv(sep="\s+")`, or a
-spreadsheet's "delimited text" import.
+There is no bundled plotting tool; the `.dat` files are read with any tool that
+accepts a whitespace-delimited table with a header row, e.g. `numpy.loadtxt`
+with `skiprows=1` or `pandas.read_csv(sep="\s+")`.
 
 ## 12. Recommended Simulation Cases
 
-For the electron-thermal-transport study, use a small controlled matrix:
+Start with `sim/tasks/examples/01_BASELINE/MA2_D44_UNIF_COLD_LOWRES`, which is
+deliberately coarse and short. The other example cases are production-sized;
+see [Example Cases](../README.md#example-cases).
+
+For a study of one closure parameter, keep the grid, the time step and the
+particle sampling fixed and vary that one field of `state`. For the electron
+heat diffusivity, for example:
 
 ```text
-Case A: cold electrons, stationary background
-Case B: finite electron temperature, chi = 0, stationary background
-Case C: finite electron temperature, chi = 1e-12 h^2/tau, stationary background
-Case D: finite electron temperature, chi = 1e-11 h^2/tau, stationary background
-Case E: finite electron temperature, chi = 5e-11 h^2/tau, stationary background
-Case F: selected finite-temperature case with flowing background
+Case A: electrons = "cold"
+Case B: electrons = "thermal", electron_thermal_diffusivity = 0
+Case C: electrons = "thermal", electron_thermal_diffusivity = 1e-12 * h^2 / tau
+Case D: electrons = "thermal", electron_thermal_diffusivity = 1e-11 * h^2 / tau
+Case E: electrons = "thermal", electron_thermal_diffusivity = 5e-11 * h^2 / tau
+Case F: the case of interest with a flowing background
 ```
 
-Case A is the numerical and physical reference. It is expected to show stronger grid imprinting in the electric field. Cases B-D test whether electron pressure and heat transport reduce the grid imprint without applying an artificial field filter.
+Case A is the reference. `h` and `tau` are available in `state` after
+`physics.derive_scales(state)`.
 
 ## 13. OpenMP Performance Testing
 
-OpenMP scaling should be measured with deterministic particle placement and minimal diagnostics. There is currently no automated scaling harness bundled with this repository; measure scaling manually by running the same task at increasing `OMP_NUM_THREADS` and comparing wall time, optionally with a build configured with `OPENPIC_PROFILE_PARTICLE_PHASES=ON` for per-phase timing (see [CMake build options](#cmake-build-options)).
+OpenMP scaling should be measured with deterministic particle placement and minimal diagnostics. There is currently no automated scaling harness bundled with this repository; measure scaling manually by running the same task at increasing `OMP_NUM_THREADS` and comparing wall time, optionally with a build configured with `OPENPIC_BENCHMARK_TIMINGS=ON` for per-stage timing (see [CMake build options](#cmake-build-options)).
 
 On the measured 24-logical-thread workstation, the particle half-step continues to scale up to 24 threads, but whole-run wall time saturates much earlier. `OMP_NUM_THREADS=16` is the current recommended default for efficient workstation runs; `24` gives the shortest measured wall time but with poor CPU efficiency. There is no `docs/performance/` report checked into this repository yet backing that number — treat it as a rule of thumb pending a re-measurement.
 
@@ -881,7 +903,7 @@ cmake --build build-mpi -j
 The executable is generated at:
 
 ```text
-build-mpi/bin/open-pic_mpi
+build-mpi/bin/Release/open-pic_mpi
 ```
 
 A build without `-DOPENPIC_ENABLE_MPI=ON` produces the standard `open-pic` executable and has no MPI dependency.
@@ -891,7 +913,7 @@ A build without `-DOPENPIC_ENABLE_MPI=ON` produces the standard `open-pic` execu
 Use a production simulation case whose `main.lua` starts the simulation with:
 
 ```lua
-require("sim_core").run()
+require("sim_core").run(state)
 ```
 
 The cases under `sim/tasks/04_VERIFICATION/` use `verification_common` and can only run in single-process mode.
@@ -906,7 +928,7 @@ mpiexec -n 4 build-mpi\bin\Release\open-pic_mpi.exe -mpi path\to\case\main.lua
 Linux:
 
 ```bash
-mpiexec -n 4 ./build-mpi/bin/open-pic_mpi -mpi path/to/case/main.lua
+mpiexec -n 4 ./build-mpi/bin/Release/open-pic_mpi -mpi path/to/case/main.lua
 ```
 
 Without `-mpi`, the single-process path is used even when the MPI-enabled binary was built.
@@ -918,7 +940,7 @@ build\bin\Release\open-pic.exe sim\tasks\04_VERIFICATION\UNIFORM_EQUILIBRIUM\mai
 
 Linux:
 ```bash
-build/bin/open-pic sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM/main.lua
+build/bin/Release/open-pic sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM/main.lua
 ```
 
 The number of MPI ranks (`-n`) should not exceed the number of physical CPU cores.
@@ -933,7 +955,7 @@ mpiexec -n 4 build-mpi\bin\Release\open-pic_mpi.exe -mpi path\to\case\main.lua  
 
 Linux:
 ```bash
-OMP_NUM_THREADS=4 mpiexec -n 4 ./build-mpi/bin/open-pic_mpi -mpi path/to/case/main.lua   # 16 threads total on a 16-core machine
+OMP_NUM_THREADS=4 mpiexec -n 4 ./build-mpi/bin/Release/open-pic_mpi -mpi path/to/case/main.lua   # 16 threads total on a 16-core machine
 ```
 
 ### What changes in MPI mode
@@ -964,7 +986,7 @@ MPI regression checks compare saved `*grd*.dat` files from a single-process run 
 powershell -ExecutionPolicy Bypass -File tools\Run-MpiTaskGridChecks.ps1
 ```
 
-The test harness creates temporary short-run copies of task files and does not modify the original tasks. Passed test directories are deleted automatically; failed test directories are kept for inspection. Use `-KeepPassedArtifacts` when you need to inspect successful outputs. The harness intentionally disables `cloud_jitter_enabled` and `backgr_jitter_enabled` in those copies. Random jitter changes the particle initialization stream when particles are distributed across ranks, so it is not a stable oracle for strict serial-vs-MPI grid-file equality. Jitter physics can still be tested separately, but MPI grid equivalence tests should use deterministic particle placement.
+The test harness creates temporary short-run copies of task files and does not modify the original tasks. Passed test directories are deleted automatically; failed test directories are kept for inspection. Use `-KeepPassedArtifacts` when you need to inspect successful outputs. It caps each copy at a few steps by inserting `state.max_time_steps` before `require("sim_core").run(state)`. The cases in `sim/tasks/MPI_Tests/` set `jitter_enabled = false` on every group. Random jitter changes the particle initialization stream when particles are distributed across ranks, so it is not a stable oracle for strict serial-vs-MPI grid-file equality. Jitter physics can still be tested separately, but MPI grid equivalence tests should use deterministic particle placement.
 
 For tests that check physical correctness rather than implementation
 equivalence — analytic solutions, conservation checks, and benchmark
@@ -974,7 +996,7 @@ repository.
 
 ### Lua scripts in MPI mode
 
-Existing Lua scripts work without modification. The `print_mpi.print_root` calls already suppress output on non-root ranks. The `pic_parameters.process_idx` field available in Lua is set to the MPI rank.
+Existing Lua scripts work without modification. The `print_mpi.print_root` calls already suppress output on non-root ranks. The globals `proc_idx` and `process_num` hold the MPI rank and the rank count.
 
 The boundary-condition callbacks (`on_set_boundary_*`) are called on every rank because the grid is replicated. Since all ranks share the same density after reduction and compute fields identically, the boundary values are the same on every rank.
 

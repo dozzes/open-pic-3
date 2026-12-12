@@ -2,6 +2,7 @@
 
 #include "config/config.h"
 #include "core/solver_workspace.h"
+#include "grid/boundary_sync.h"
 #include "grid/grid.h"
 #include "io/io_utilities.h"
 
@@ -12,7 +13,40 @@ namespace PIC {
 
 // Hyperresistive k^4 induction filter; see the implementation for the physics
 // rationale (deliberately NOT an Ohm's-law term) and the stability bound.
-void apply_hyper_resistivity(Grid& grid, const Config::Parameters& params, SolverWorkspace& workspace);
+// Also records its signed, finite magnetic-energy change in params; the
+// diagnostic does not participate in the field or particle equations.
+void apply_hyper_resistivity(Grid& grid, Config::Parameters& params, SolverWorkspace& workspace);
+
+// What the copy is to do about the faces of cells whose field is held. Ohm's
+// law leaves E at exactly zero on such a face, and the smoothing does not know
+// it: each pass carries the electric field of the live cells around a body one
+// cell further into it, and the curl carries it one cell further still.
+//
+//   restore_zeros  -- put those zeros back after the passes. This is for E,
+//                     and it changes nothing on the live side: the values being
+//                     restored were zero before the smoothing as well, so they
+//                     entered every neighbouring average as zero either way.
+//
+//   keep_smoothed  -- for a field that has no such faces. B inside a body is a
+//                     real field, held rather than absent, and the copy is only
+//                     ever differentiated to give the current of Ampere's law.
+enum class HeldFaces
+{
+    restore_zeros,
+    keep_smoothed
+};
+
+// Fills `out` with the copy of one vector field of the grid (`field` is
+// &Cell::E or &Cell::B) that the curl stencils differentiate in place of the
+// field itself: smoothed along every axis when curl_grid_filter_strength says
+// so, a verbatim copy when it does not. See the implementation for what the
+// smoothing does and why it is done to the field rather than to the field
+// solver's differences.
+void build_curl_source(const Grid&               grid,
+                       DblVector Cell::*         field,
+                       const Config::Parameters& params,
+                       HeldFaces                 held,
+                       std::vector<DblVector>&   out);
 
 /**
  *Applies a 3D Binomial Filter(1 - 2 - 1) to the current density(UP).
@@ -28,6 +62,21 @@ void apply_hyper_resistivity(Grid& grid, const Config::Parameters& params, Solve
 template <class GridT> void filter_sources(GridT& grid)
 {
     print_tm("filter_sources (NP, UP, UP_NP)");
+
+    // The layers outside the wall first, and before anything is smoothed. This
+    // runs on the raw accumulators, at a point in the step where the boundary
+    // conditions have not been applied yet, so those layers hold what the
+    // deposition happened to spill across the wall rather than a density: the
+    // particle lattice starts a cell inside the box, so the outermost cell
+    // carries an eighth of a cell's worth against the seven eighths of the one
+    // it came from. Smoothed against that, the first live cell came out at
+    // 0.969 of a uniform background -- a furrow one cell wide along every wall,
+    // renewed on every filtering step, on a grid whose walls are supposed to be
+    // where nothing happens. With the layers filled from the interior first,
+    // the kernel is the zero-gradient extension the rest of the solver uses at
+    // the same wall, and a constant passes through it unchanged
+    // (docs/audits/Code_Audit_2026-09-05.md, 2.10).
+    sync_boundary_sources(grid);
 
     const index_t nx = grid.size_x();
     const index_t ny = grid.size_y();
