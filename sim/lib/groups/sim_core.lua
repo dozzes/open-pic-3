@@ -360,6 +360,7 @@ function P.run(state)
         "ohm_law",
         "ohm_experimental_interpolation_order",
         "ohm_experimental_density_split",
+        "ohm_pair_axial_isotropy",
         "ohm_experimental_spectral_correction",
         "ohm_experimental_compatible_curl",
         "ohm_spectral_periodic_axes",

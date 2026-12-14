@@ -199,10 +199,20 @@ double gather_vector(const GridT& grid, const DblVector& at_point, DblVector Gri
         const double wx[3] = {compatible_particle_axis(Centering::x(), ((pi-1) + Centering::x()) * h - at_point.x, h), compatible_particle_axis(Centering::x(), ((pi+0) + Centering::x()) * h - at_point.x, h), compatible_particle_axis(Centering::x(), ((pi+1) + Centering::x()) * h - at_point.x, h)};
         const double wy[3] = {compatible_particle_axis(Centering::y(), ((pj-1) + Centering::y()) * h - at_point.y, h), compatible_particle_axis(Centering::y(), ((pj+0) + Centering::y()) * h - at_point.y, h), compatible_particle_axis(Centering::y(), ((pj+1) + Centering::y()) * h - at_point.y, h)};
         const double wz[3] = {compatible_particle_axis(Centering::z(), ((pk-1) + Centering::z()) * h - at_point.z, h), compatible_particle_axis(Centering::z(), ((pk+0) + Centering::z()) * h - at_point.z, h), compatible_particle_axis(Centering::z(), ((pk+1) + Centering::z()) * h - at_point.z, h)};
+        // Along an integer-centred axis the weight is linear and one of the
+        // three nodes is always outside its support. A zero weight adds an
+        // exact zero, so skipping its plane leaves the sum unchanged: Ex, Ey,
+        // Ez read 18 nodes instead of 27, Bx, By, Bz read 12.
         double ret_val = 0.0;
-        for (long long i = pi - 1; i <= pi + 1; ++i)
-            for (long long j = pj - 1; j <= pj + 1; ++j)
+        for (long long i = pi - 1; i <= pi + 1; ++i) {
+            if (wx[i-pi+1] == 0.0)
+                continue;
+            for (long long j = pj - 1; j <= pj + 1; ++j) {
+                if (wy[j-pj+1] == 0.0)
+                    continue;
                 for (long long k = pk - 1; k <= pk + 1; ++k) {
+                    if (wz[k-pk+1] == 0.0)
+                        continue;
                     if (i < 0 || j < 0 || k < 0 || i >= static_cast<long long>(grid.size_x())
                         || j >= static_cast<long long>(grid.size_y()) || k >= static_cast<long long>(grid.size_z()))
                         continue;
@@ -211,6 +221,8 @@ double gather_vector(const GridT& grid, const DblVector& at_point, DblVector Gri
                                * wy[j-pj+1]
                                * wz[k-pk+1];
                 }
+            }
+        }
         return ret_val;
     }
 

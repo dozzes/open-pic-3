@@ -186,6 +186,7 @@ function P.write(state, f)
     w("ohm_edge_density_split_enabled   = ",
       tostring(pic_parameters.ohm_experimental_density_split), "\n")
     w("ohm_pair_midpoint_enabled        = ", tostring(law == OhmLaw.Pair), "\n")
+    w("ohm_pair_axial_isotropy          = ", tostring(pic_parameters.ohm_pair_axial_isotropy), "\n")
     w("ohm_experimental_spectral_correction = ", tostring(pic_parameters.ohm_experimental_spectral_correction), "\n")
     w("ohm_experimental_compatible_curl = ", tostring(pic_parameters.ohm_experimental_compatible_curl), "\n")
     w("ohm_spectral_periodic_axes       = ", tostring(pic_parameters.ohm_spectral_periodic_axes), "\n")

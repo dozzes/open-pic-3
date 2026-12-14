@@ -29,6 +29,23 @@ bool live_face(const Grid& g, const Config::Parameters& p,
     return face_has_plasma(g(i,j,k),g(i-(axis==0),j-(axis==1),k-(axis==2)),p);
 }
 
+// B_axis at one edge as the pair coefficient reads it. The pair interpolates
+// in the plane transverse to the edge only; with the axial option it also
+// takes the neighbouring edges along the axis with weights 1/6, 2/3, 1/6.
+// With q=1/3 in the transverse plane this makes the second-order transport
+// error isotropic for every direction of B, u and k. Without it the
+// components transverse to the cavity field keep the Standard anisotropy
+// (docs/paper/check_pair2_3d_error.py). The value is shared by both faces
+// of the pair, so the coupling stays skew and the transport does no work.
+double pair_edge_field(const Grid& g,index_t x,index_t y,index_t z,int axis,bool axial)
+{
+    const double centre=g(x,y,z).B[axis];
+    if (!axial) return centre;
+    return (2.0/3.0)*centre
+        +(1.0/6.0)*(g(x-(axis==0),y-(axis==1),z-(axis==2)).B[axis]
+                   +g(x+(axis==0),y+(axis==1),z+(axis==2)).B[axis]);
+}
+
 // Pair4 midpoint coordinates are quarter integers in the two axes transverse
 // to B_axis. Canonical ascending axes make the reconstructed coefficient
 // independent of which face is the target. A reversed pair reads the SAME
@@ -328,6 +345,14 @@ void validate_ohm_edge_adjoint_parameters(const Config::Parameters& p)
         throw std::invalid_argument("The symmetric face-density normalization and the order 4 "
             "interpolation both rewrite the weights of the same paired transfer, and no branch "
             "applies one on top of the other. Each was measured on its own; ask for one.");
+    if (p.ohm_pair_axial_isotropy
+        && (p.ohm_law != OhmLaw::Pair || p.ohm_experimental_interpolation_order != 2
+            || p.ohm_experimental_spectral_correction || p.ohm_experimental_compatible_curl))
+        throw std::invalid_argument("ohm_pair_axial_isotropy adds the axial 1/6, 2/3, 1/6 weights "
+            "to B in the shared coefficient of the second-order face pair, so it requires "
+            "ohm_law = Pair with ohm_experimental_interpolation_order = 2. Standard and AdjointA2 "
+            "have no face pair, and the order 4, spectral and compatible-curl variants build "
+            "their coefficient by other reconstructions.");
     // The face-B pass is a variant of Standard's own interpolation of B to the
     // face; the paired laws interpolate B at the edge or at the pair midpoint
     // and have no such face average to smooth.
@@ -373,6 +398,7 @@ void calc_electric_field_edge_adjoint(Grid& g, const Config::Parameters& p, Solv
     const bool spectral=p.ohm_experimental_spectral_correction || p.ohm_experimental_compatible_curl;
     const bool fourth_order=p.ohm_experimental_interpolation_order==4;
     const bool pair_midpoint=p.ohm_pair_midpoint();
+    const bool axial=p.ohm_pair_axial_isotropy;
     auto& cubic=ws.ohm_edge_cubic;
     if (fourth_order && !pair_midpoint) cubic.resize(g.raw_size());
     const bool density_split=p.ohm_experimental_density_split;
@@ -562,10 +588,11 @@ void calc_electric_field_edge_adjoint(Grid& g, const Config::Parameters& p, Solv
                     const double na=std::max(p.dens_cutoff,g(ai,aj,ak).UP_NP[a]/g.cell_volume());
                     const double nb=std::max(p.dens_cutoff,g(bi,bj,bk).UP_NP[b]/g.cell_volume());
                     const int da=1-2*s,db=1-2*t;
-                    const double bp=(4./9)*g(i,j,k).B[axis]
-                        +(2./9)*g(i+da*(a==0),j+da*(a==1),k+da*(a==2)).B[axis]
-                        +(2./9)*g(i+db*(b==0),j+db*(b==1),k+db*(b==2)).B[axis]
-                        +(1./9)*g(i+da*(a==0)+db*(b==0),j+da*(a==1)+db*(b==1),k+da*(a==2)+db*(b==2)).B[axis];
+                    const double bp=(4./9)*pair_edge_field(g,i,j,k,axis,axial)
+                        +(2./9)*pair_edge_field(g,i+da*(a==0),j+da*(a==1),k+da*(a==2),axis,axial)
+                        +(2./9)*pair_edge_field(g,i+db*(b==0),j+db*(b==1),k+db*(b==2),axis,axial)
+                        +(1./9)*pair_edge_field(g,i+da*(a==0)+db*(b==0),j+da*(a==1)+db*(b==1),
+                                                k+da*(a==2)+db*(b==2),axis,axial);
                     coefficients[n][4*axis+2*s+t]=bp*(mass[n][4*axis+2*s+t]/g.cell_volume())/(na*nb);
                 }
             }
@@ -614,11 +641,11 @@ void calc_electric_field_edge_adjoint(Grid& g, const Config::Parameters& p, Solv
                                     const double nb=face_density[source][b];
                                     if (!(nb>0)) continue; // projected/ghost face
                                     const int da=1-2*s,db=1-2*t;
-                                    const double bp=(9.0/16.0)*g(x,y,z).B[axis]
-                                        +(3.0/16.0)*g(x+da*(a==0),y+da*(a==1),z+da*(a==2)).B[axis]
-                                        +(3.0/16.0)*g(x+db*(b==0),y+db*(b==1),z+db*(b==2)).B[axis]
-                                        +(1.0/16.0)*g(x+da*(a==0)+db*(b==0),y+da*(a==1)+db*(b==1),
-                                                     z+da*(a==2)+db*(b==2)).B[axis];
+                                    const double bp=(9.0/16.0)*pair_edge_field(g,x,y,z,axis,axial)
+                                        +(3.0/16.0)*pair_edge_field(g,x+da*(a==0),y+da*(a==1),z+da*(a==2),axis,axial)
+                                        +(3.0/16.0)*pair_edge_field(g,x+db*(b==0),y+db*(b==1),z+db*(b==2),axis,axial)
+                                        +(1.0/16.0)*pair_edge_field(g,x+da*(a==0)+db*(b==0),y+da*(a==1)+db*(b==1),
+                                                     z+da*(a==2)+db*(b==2),axis,axial);
                                     result[a]+=sign*factor*bp/(0.5*na+0.5*nb)*w[source][b];
                                 }
                         }

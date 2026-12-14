@@ -580,6 +580,12 @@ class Config
         // Evaluated in initial and frozen late-profile controls; a benefit
         // over the full cavity evolution has not been established.
         bool            ohm_experimental_density_split = false;
+        // Pair order 2: B in the shared pair coefficient also takes the two
+        // neighbouring edges along its own axis, weights 1/6, 2/3, 1/6. With
+        // q=1/3 the second-order transport error becomes isotropic for any
+        // direction of B (symbol: docs/paper/check_pair2_3d_error.py). Whistler
+        // dispersion about a uniform field is unchanged. Not yet run on a case.
+        bool            ohm_pair_axial_isotropy = false;
         // Experimental full-W congruence Q* Pair4 Q. Ordinary Yee curls remain.
         // Periodic bits select independent interior tiles; other axes use
         // zero embedding/restriction on a doubled FFT tile.
@@ -723,6 +729,7 @@ class Config
         void set_ohm_law(OhmLaw val) { ohm_law = val; }
         void set_ohm_experimental_interpolation_order(int val) { ohm_experimental_interpolation_order = val; }
         void set_ohm_experimental_density_split(bool val) { ohm_experimental_density_split = val; }
+        void set_ohm_pair_axial_isotropy(bool val) { ohm_pair_axial_isotropy = val; }
         void set_ohm_experimental_spectral_correction(bool val) { ohm_experimental_spectral_correction = val; }
         void set_ohm_experimental_compatible_curl(bool val) { ohm_experimental_compatible_curl = val; }
         void set_ohm_spectral_periodic_axes(int val) { ohm_spectral_periodic_axes = val; }

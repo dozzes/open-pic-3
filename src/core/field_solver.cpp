@@ -702,7 +702,8 @@ void calc_electric_field(Grid& grid, Config::Parameters& params, SolverWorkspace
     // experimental knob is refused even under Standard.
     if (params.ohm_law != OhmLaw::Standard || params.ohm_experimental_interpolation_order != 2
         || params.ohm_experimental_density_split || params.ohm_experimental_spectral_correction
-        || params.ohm_spectral_periodic_axes != 0 || params.ohm_experimental_compatible_curl)
+        || params.ohm_spectral_periodic_axes != 0 || params.ohm_experimental_compatible_curl
+        || params.ohm_pair_axial_isotropy)
         validate_ohm_edge_adjoint_parameters(params);
 
     const OhmTerms terms{Constants::c_4pi(),

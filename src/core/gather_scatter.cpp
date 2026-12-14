@@ -594,9 +594,18 @@ void scatter_particle_compatible(const Particle& particle, DensityGrid& grid, co
         const double wx[3] = {compatible_particle_axis(ox, ((pi-1) + ox) * h - position.x, h), compatible_particle_axis(ox, ((pi+0) + ox) * h - position.x, h), compatible_particle_axis(ox, ((pi+1) + ox) * h - position.x, h)};
         const double wy[3] = {compatible_particle_axis(oy, ((pj-1) + oy) * h - position.y, h), compatible_particle_axis(oy, ((pj+0) + oy) * h - position.y, h), compatible_particle_axis(oy, ((pj+1) + oy) * h - position.y, h)};
         const double wz[3] = {compatible_particle_axis(oz, ((pk-1) + oz) * h - position.z, h), compatible_particle_axis(oz, ((pk+0) + oz) * h - position.z, h), compatible_particle_axis(oz, ((pk+1) + oz) * h - position.z, h)};
-        for (long long i = pi - 1; i <= pi + 1; ++i)
-            for (long long j = pj - 1; j <= pj + 1; ++j)
+        // The face component's own axis has the linear weight, one of whose
+        // three nodes is always zero. Adding an exact zero changes no node,
+        // so that plane is skipped: 18 nodes per component instead of 27.
+        for (long long i = pi - 1; i <= pi + 1; ++i) {
+            if (wx[i-pi+1] == 0.0)
+                continue;
+            for (long long j = pj - 1; j <= pj + 1; ++j) {
+                if (wy[j-pj+1] == 0.0)
+                    continue;
                 for (long long k = pk - 1; k <= pk + 1; ++k) {
+                    if (wz[k-pk+1] == 0.0)
+                        continue;
                     if (i < 0 || j < 0 || k < 0 || i >= static_cast<long long>(grid.size_x())
                         || j >= static_cast<long long>(grid.size_y()) || k >= static_cast<long long>(grid.size_z()))
                         continue;
@@ -607,6 +616,8 @@ void scatter_particle_compatible(const Particle& particle, DensityGrid& grid, co
                     node.UP.*comp += qv_comp * w;
                     node.UP_NP.*comp += q * w;
                 }
+            }
+        }
     };
 
     deposit_scalar(CellCentering::x(), CellCentering::y(), CellCentering::z());

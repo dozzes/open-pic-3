@@ -6,6 +6,7 @@
 #include "core/electron_model.h"
 #include "core/field_solver.h"
 #include "core/magnetic_diagnostics.h"
+#include "core/ohm_edge_adjoint.h"
 #include "core/filters.h"
 #include "core/grid_moments.h"
 #include "core/particle_mass_coupling.h"
@@ -7433,6 +7434,118 @@ void test_thread_density_grids_own_their_cache_lines()
     expect_true("thread_density_grids.every_node_summed_once", summed);
 }
 
+// CompatibleQuadratic gathers E and B and deposits the face current over the
+// node planes whose weight is nonzero. The result must be, to the bit, the
+// former sum over all 27 nodes, written out below. Positions include nodes,
+// half nodes and points next to the grid edge, where the stencil is cut.
+void test_compatible_quadratic_skips_only_zero_weights()
+{
+    constexpr index_t N = 7;
+    const double      h = .7;
+    reset_test_config(h, 1e-9);
+    PIC::Config::parameters().scatter_alg = PIC::ScatterAlg::CompatibleQuadratic;
+    const int group_id = reset_single_ion_group();
+
+    std::mt19937_64                        rng(20261213);
+    std::uniform_real_distribution<double> unit(-1., 1.);
+    Grid                                   grid(N, N, N, h);
+    for (index_t n = 0; n < grid.raw_size(); ++n) {
+        grid.raw_get(n).E = DblVector(unit(rng), unit(rng), unit(rng));
+        grid.raw_get(n).B = DblVector(unit(rng), unit(rng), unit(rng));
+    }
+    const auto full = [&](double ox, double oy, double oz, const DblVector& r, auto value) {
+        const auto pi = static_cast<long long>(std::floor(r.x / h - ox + 0.5));
+        const auto pj = static_cast<long long>(std::floor(r.y / h - oy + 0.5));
+        const auto pk = static_cast<long long>(std::floor(r.z / h - oz + 0.5));
+        double     sum = 0.0;
+        for (long long i = pi - 1; i <= pi + 1; ++i)
+            for (long long j = pj - 1; j <= pj + 1; ++j)
+                for (long long k = pk - 1; k <= pk + 1; ++k) {
+                    if (i < 0 || j < 0 || k < 0 || i >= static_cast<long long>(N) || j >= static_cast<long long>(N) || k >= static_cast<long long>(N))
+                        continue;
+                    sum += value(index_t(i), index_t(j), index_t(k))
+                           * PIC::compatible_particle_axis(ox, (i + ox) * h - r.x, h)
+                           * PIC::compatible_particle_axis(oy, (j + oy) * h - r.y, h)
+                           * PIC::compatible_particle_axis(oz, (k + oz) * h - r.z, h);
+                }
+        return sum;
+    };
+    const auto same = [](double a, double b) { return std::memcmp(&a, &b, sizeof a) == 0; };
+
+    std::uniform_real_distribution<double> inside(0., (N - 1) * h);
+    std::vector<DblVector>                 points;
+    for (int p = 0; p < 400; ++p)
+        points.emplace_back(inside(rng), inside(rng), inside(rng));
+    for (int m = 0; m < int(N) - 1; ++m) {
+        points.emplace_back(m * h, (m + .5) * h, 2.3 * h);
+        points.emplace_back((m + .5) * h, m * h, (m + .5) * h);
+        points.emplace_back(.1 * h, (N - 1.2) * h, m * h);
+    }
+    bool gathered = true;
+    for (const DblVector& r : points) {
+        DblVector e, b;
+        PIC::gather_face(grid, r, &Cell::E, e);
+        PIC::gather_edge(grid, r, &Cell::B, b);
+        using namespace PIC;
+        gathered = gathered
+                   && same(e.x, full(FaceXCentering::x(), FaceXCentering::y(), FaceXCentering::z(), r,
+                                     [&](index_t i, index_t j, index_t k) { return grid(i, j, k).E.x; }))
+                   && same(e.y, full(FaceYCentering::x(), FaceYCentering::y(), FaceYCentering::z(), r,
+                                     [&](index_t i, index_t j, index_t k) { return grid(i, j, k).E.y; }))
+                   && same(e.z, full(FaceZCentering::x(), FaceZCentering::y(), FaceZCentering::z(), r,
+                                     [&](index_t i, index_t j, index_t k) { return grid(i, j, k).E.z; }))
+                   && same(b.x, full(EdgeXCentering::x(), EdgeXCentering::y(), EdgeXCentering::z(), r,
+                                     [&](index_t i, index_t j, index_t k) { return grid(i, j, k).B.x; }))
+                   && same(b.y, full(EdgeYCentering::x(), EdgeYCentering::y(), EdgeYCentering::z(), r,
+                                     [&](index_t i, index_t j, index_t k) { return grid(i, j, k).B.y; }))
+                   && same(b.z, full(EdgeZCentering::x(), EdgeZCentering::y(), EdgeZCentering::z(), r,
+                                     [&](index_t i, index_t j, index_t k) { return grid(i, j, k).B.z; }));
+    }
+    expect_true("compatible_quadratic.gather_matches_27_nodes", gathered);
+
+    // Deposit: the scatter's grid against the face current of all 27 nodes.
+    PIC::DensityGrid deposited(N, N, N, h), reference(N, N, N, h);
+    for (const DblVector& r : points) {
+        const Particle particle(group_id, r, DblVector(unit(rng), unit(rng), unit(rng)), 1.0 + unit(rng) * .5);
+        PIC::scatter_particle_compatible(particle, deposited, DblVector(0, 0, 0));
+        const double q = particle.ni * ParticleGroups::groups_by_id_table()[particle.group_id]->charge;
+        const double offsets[3][3] = {{PIC::FaceXCentering::x(), PIC::FaceXCentering::y(), PIC::FaceXCentering::z()},
+                                      {PIC::FaceYCentering::x(), PIC::FaceYCentering::y(), PIC::FaceYCentering::z()},
+                                      {PIC::FaceZCentering::x(), PIC::FaceZCentering::y(), PIC::FaceZCentering::z()}};
+        for (int c = 0; c < 3; ++c) {
+            const double ox = offsets[c][0], oy = offsets[c][1], oz = offsets[c][2];
+            const auto   pi = static_cast<long long>(std::floor(r.x / h - ox + 0.5));
+            const auto   pj = static_cast<long long>(std::floor(r.y / h - oy + 0.5));
+            const auto   pk = static_cast<long long>(std::floor(r.z / h - oz + 0.5));
+            const double wx[3] = {PIC::compatible_particle_axis(ox, ((pi - 1) + ox) * h - r.x, h),
+                                  PIC::compatible_particle_axis(ox, ((pi + 0) + ox) * h - r.x, h),
+                                  PIC::compatible_particle_axis(ox, ((pi + 1) + ox) * h - r.x, h)};
+            const double wy[3] = {PIC::compatible_particle_axis(oy, ((pj - 1) + oy) * h - r.y, h),
+                                  PIC::compatible_particle_axis(oy, ((pj + 0) + oy) * h - r.y, h),
+                                  PIC::compatible_particle_axis(oy, ((pj + 1) + oy) * h - r.y, h)};
+            const double wz[3] = {PIC::compatible_particle_axis(oz, ((pk - 1) + oz) * h - r.z, h),
+                                  PIC::compatible_particle_axis(oz, ((pk + 0) + oz) * h - r.z, h),
+                                  PIC::compatible_particle_axis(oz, ((pk + 1) + oz) * h - r.z, h)};
+            for (long long i = pi - 1; i <= pi + 1; ++i)
+                for (long long j = pj - 1; j <= pj + 1; ++j)
+                    for (long long k = pk - 1; k <= pk + 1; ++k) {
+                        if (i < 0 || j < 0 || k < 0 || i >= static_cast<long long>(N) || j >= static_cast<long long>(N) || k >= static_cast<long long>(N))
+                            continue;
+                        const double w    = wx[i - pi + 1] * wy[j - pj + 1] * wz[k - pk + 1];
+                        auto&        node = reference(index_t(i), index_t(j), index_t(k));
+                        node.UP[c] += q * particle.v[c] * w;
+                        node.UP_NP[c] += q * w;
+                    }
+        }
+    }
+    bool scattered = true;
+    for (index_t n = 0; n < deposited.raw_size(); ++n)
+        for (int c = 0; c < 3; ++c)
+            scattered = scattered && same(deposited.raw_get(n).UP[c], reference.raw_get(n).UP[c])
+                        && same(deposited.raw_get(n).UP_NP[c], reference.raw_get(n).UP_NP[c]);
+    expect_true("compatible_quadratic.deposit_matches_27_nodes", scattered);
+}
+
 // Under CompatibleQuadratic a thread grid keeps its mass deposits as records,
 // and ParticleMass::collect forms the 27 moments of each cell from them. The
 // result must be the one a dense moment grid per thread gave, to the bit:
@@ -7922,6 +8035,77 @@ void test_standard_pair_convective_symbols()
     }
 }
 
+// The axial option reads B_m in the pair coefficient as 1/6, 2/3, 1/6 along
+// its own axis m. Its contract is an identity: E with the option on equals E
+// with the option off on a field whose every B_m is pre-weighted the same way.
+// Hall and the electron drift are suppressed by the density (1e30), so only the
+// pair coefficient reads B. The isotropy itself follows from the symbol
+// (docs/paper/check_pair2_3d_error.py); this test fixes the stencil in code.
+void test_pair_axial_isotropy_stencil()
+{
+    const double h=1.0,tau=1.e-9,n0=1.e30;
+    const index_t n=9;
+    std::mt19937 rng(20261211);
+    std::uniform_real_distribution<double> unit(-1.0,1.0);
+    std::vector<DblVector> field(n*n*n),flow(n*n*n);
+    for(auto& v : field) v=DblVector(100+unit(rng),100+unit(rng),100+unit(rng));
+    for(auto& v : flow) v=DblVector(1.e5*unit(rng),1.e5*unit(rng),1.e5*unit(rng));
+    const auto at=[&](index_t i,index_t j,index_t z){return (i*n+j)*n+z;};
+    const auto run=[&](bool axial,bool preweighted) {
+        reset_test_config(h,tau);
+        auto& p=PIC::Config::parameters();
+        p.ohm_law=PIC::OhmLaw::Pair; p.cold_electrons_enabled=true;
+        p.ohm_pair_axial_isotropy=axial;
+        Grid grid(n,n,n,h);
+        for(index_t i=0;i<n;++i) for(index_t j=0;j<n;++j) for(index_t z=0;z<n;++z) {
+            auto& c=grid(i,j,z); c.NP=n0; c.UP_NP=DblVector(n0,n0,n0)*(h*h*h);
+            c.UP=flow[at(i,j,z)]; c.B=field[at(i,j,z)]; c.Te=c.eta=0;
+            if(!preweighted) continue;
+            const index_t idx[3]={i,j,z};
+            for(int m=0;m<3;++m) {
+                if(idx[m]==0||idx[m]==n-1) continue;
+                const index_t lo=at(i-(m==0),j-(m==1),z-(m==2)),hi=at(i+(m==0),j+(m==1),z+(m==2));
+                c.B[m]=(2.0/3.0)*field[at(i,j,z)][m]+(1.0/6.0)*(field[lo][m]+field[hi][m]);
+            }
+        }
+        PIC::SolverWorkspace ws;
+        PIC::calc_electrons_velocity(grid,p,ws);
+        PIC::calc_electric_field(grid,p,ws,0.0);
+        std::vector<DblVector> e(n*n*n);
+        for(index_t i=0;i<n;++i) for(index_t j=0;j<n;++j) for(index_t z=0;z<n;++z) e[at(i,j,z)]=grid(i,j,z).E;
+        return e;
+    };
+    const auto plain=run(false,false),axial=run(true,false),reference=run(false,true);
+    double scale=0,mismatch=0,change=0;
+    for(index_t i=2;i<n-2;++i) for(index_t j=2;j<n-2;++j) for(index_t z=2;z<n-2;++z)
+        for(int m=0;m<3;++m) {
+            const auto c=at(i,j,z);
+            scale=std::max(scale,std::abs(reference[c][m]));
+            mismatch=std::max(mismatch,std::abs(axial[c][m]-reference[c][m]));
+            change=std::max(change,std::abs(axial[c][m]-plain[c][m]));
+        }
+    expect_true("pair_axial_isotropy.field_is_nonzero",scale>0);
+    expect_near("pair_axial_isotropy.equals_preweighted_field",mismatch/scale,0.0,1.e-12);
+    expect_true("pair_axial_isotropy.changes_the_field",change/scale>1.e-4);
+
+    const auto refused=[&](auto&& spoil) {
+        reset_test_config(h,tau);
+        PIC::Config::Parameters bad=PIC::Config::parameters();
+        bad.ohm_law=PIC::OhmLaw::Pair; bad.ohm_pair_axial_isotropy=true;
+        spoil(bad);
+        try { PIC::validate_ohm_edge_adjoint_parameters(bad); }
+        catch(const std::exception&) { return true; }
+        return false;
+    };
+    expect_true("pair_axial_isotropy.pair_order2_passes",!refused([](PIC::Config::Parameters&){}));
+    expect_true("pair_axial_isotropy.standard_is_refused",
+                refused([](PIC::Config::Parameters& q){q.ohm_law=PIC::OhmLaw::Standard;}));
+    expect_true("pair_axial_isotropy.adjoint_a2_is_refused",
+                refused([](PIC::Config::Parameters& q){q.ohm_law=PIC::OhmLaw::AdjointA2;}));
+    expect_true("pair_axial_isotropy.order4_is_refused",
+                refused([](PIC::Config::Parameters& q){q.ohm_experimental_interpolation_order=4;}));
+}
+
 // Prescribed radial transport, with an independent characteristic solution.
 // This is an induction audit, not a particle/cavity simulation. Uniform face
 // and cell densities make the two operators consume exactly the same moments.
@@ -8133,6 +8317,12 @@ int main(int argc, char** argv)
         return g_failures == 0 ? 0 : 1;
     }
 
+    if (argc == 2 && std::string(argv[1]) == "--pair-axial") {
+        run_test("pair_axial_isotropy_stencil",test_pair_axial_isotropy_stencil);
+        std::cout << "pair-axial failures: " << g_failures << '\n';
+        return g_failures == 0 ? 0 : 1;
+    }
+
     if (argc == 2 && std::string(argv[1]) == "--standard-hotspot") {
         run_test("standard_native_hotspot_terms",test_standard_native_hotspot_terms);
         std::cout << "standard-hotspot failures: " << g_failures << '\n';
@@ -8151,6 +8341,7 @@ int main(int argc, char** argv)
     run_test("standard_native_hotspot_terms",test_standard_native_hotspot_terms);
     run_test("pocketfft_c2c_roundtrip", test_pocketfft_c2c_roundtrip);
     run_test("fdtd_curl_dispersion_symbol", test_fdtd_curl_dispersion_symbol);
+    run_test("pair_axial_isotropy_stencil", test_pair_axial_isotropy_stencil);
     run_test("Boris_uniform_e", test_Boris_uniform_e);
     run_test("Boris_uniform_b_preserves_speed", test_Boris_uniform_b_preserves_speed);
     run_test("cic_scatter_weight_sum", test_cic_scatter_weight_sum);
@@ -8248,6 +8439,7 @@ int main(int argc, char** argv)
     run_test("erase_refuses_what_it_cannot_do", test_erase_refuses_what_it_cannot_do);
     run_test("group_grids_pass_the_same_source_filter", test_group_grids_pass_the_same_source_filter);
     run_test("thread_density_grids_own_their_cache_lines", test_thread_density_grids_own_their_cache_lines);
+    run_test("compatible_quadratic_skips_only_zero_weights", test_compatible_quadratic_skips_only_zero_weights);
     run_test("mass_moments_collect_matches_dense_thread_grids", test_mass_moments_collect_matches_dense_thread_grids);
     run_test("format_number_keeps_two_significant_digits", test_format_number_keeps_two_significant_digits);
     run_test("checkpoint_fingerprint_keeps_full_precision", test_checkpoint_fingerprint_keeps_full_precision);

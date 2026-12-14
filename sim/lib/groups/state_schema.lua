@@ -446,6 +446,12 @@ P.SCHEMA = {
     -- establish improvement over a full cavity evolution. See
     -- docs/q4/results/Q4_Initial_Electric_Seed_2026-09-17.md.
     { name = "ohm_experimental_density_split", default = false },
+    -- Pair order 2: B in the shared pair coefficient also takes the two
+    -- neighbouring edges along its own axis, weights 1/6, 2/3, 1/6. With the
+    -- pair point at q=1/3 this makes the second-order transport error
+    -- isotropic for any direction of B (docs/paper/check_pair2_3d_error.py).
+    -- Whistler dispersion about a uniform field is unchanged. Not yet run.
+    { name = "ohm_pair_axial_isotropy", default = false },
     -- Q* Pair4 Q; periodic bits x=1,y=2,z=4. Unset axes use zero padding.
     { name = "ohm_experimental_spectral_correction", default = false },
     { name = "ohm_experimental_compatible_curl", default = false },
@@ -1378,6 +1384,21 @@ function P.validate(state)
             "state.ohm_experimental_density_split turns the symmetric face-density normalization "
             .. "on or off, so it can only be true or false; this deck gives %s.",
             tostring(state.ohm_experimental_density_split)), 0)
+    end
+    if type(state.ohm_pair_axial_isotropy) ~= "boolean" then
+        error(string.format(
+            "state.ohm_pair_axial_isotropy turns the axial weights of the pair coefficient "
+            .. "on or off, so it can only be true or false; this deck gives %s.",
+            tostring(state.ohm_pair_axial_isotropy)), 0)
+    end
+    if state.ohm_pair_axial_isotropy
+        and (state.ohm_law ~= OhmLaw.Pair or state.ohm_experimental_interpolation_order ~= 2
+             or state.ohm_experimental_spectral_correction or state.ohm_experimental_compatible_curl) then
+        error("state.ohm_pair_axial_isotropy adds axial weights to B in the shared coefficient "
+            .. "of the second-order face pair, so it requires state.ohm_law = OhmLaw.Pair with "
+            .. "state.ohm_experimental_interpolation_order = 2. Standard and AdjointA2 have no "
+            .. "face pair, and the order 4, spectral and compatible-curl variants build their "
+            .. "coefficient by other reconstructions.", 0)
     end
     if state.ohm_experimental_density_split and not experimental_law_ok then
         error("The symmetric face-density normalization is a variant of the adjoint A2 stencil -- "

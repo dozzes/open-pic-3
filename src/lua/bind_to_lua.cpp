@@ -564,6 +564,8 @@ bool bind_to_lua(sol::state& lua, const char* lua_cfg_file_name, Grid& grid, Par
                                          guarded_parameter(&Config::Parameters::ohm_experimental_interpolation_order, "ohm_experimental_interpolation_order"),
                                          "ohm_experimental_density_split",
                                          guarded_parameter(&Config::Parameters::ohm_experimental_density_split, "ohm_experimental_density_split"),
+                                         "ohm_pair_axial_isotropy",
+                                         guarded_parameter(&Config::Parameters::ohm_pair_axial_isotropy, "ohm_pair_axial_isotropy"),
                                          "ohm_experimental_spectral_correction",
                                          guarded_parameter(&Config::Parameters::ohm_experimental_spectral_correction, "ohm_experimental_spectral_correction"),
                                          "ohm_experimental_compatible_curl",
@@ -626,6 +628,8 @@ bool bind_to_lua(sol::state& lua, const char* lua_cfg_file_name, Grid& grid, Par
             [&parameters](int val) { set_guarded_parameter(parameters, &Config::Parameters::ohm_experimental_interpolation_order, val, "ohm_experimental_interpolation_order"); });
         pic_config.set_function("set_ohm_experimental_density_split",
             [&parameters](bool val) { set_guarded_parameter(parameters, &Config::Parameters::ohm_experimental_density_split, val, "ohm_experimental_density_split"); });
+        pic_config.set_function("set_ohm_pair_axial_isotropy",
+            [&parameters](bool val) { set_guarded_parameter(parameters, &Config::Parameters::ohm_pair_axial_isotropy, val, "ohm_pair_axial_isotropy"); });
         pic_config.set_function("set_ohm_experimental_spectral_correction",
             [&parameters](bool val) { set_guarded_parameter(parameters, &Config::Parameters::ohm_experimental_spectral_correction, val, "ohm_experimental_spectral_correction"); });
         pic_config.set_function("set_ohm_spectral_periodic_axes",
