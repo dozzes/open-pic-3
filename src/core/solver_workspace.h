@@ -55,7 +55,7 @@ struct SolverWorkspace
     // Same flat layout as the grid's own storage.
     std::vector<RawMoments> previous_deposit;
     // The previous accepted raw mass, needed for the same time-centred push.
-    std::vector<std::array<double,27>> previous_mass_deposit;
+    std::vector<std::array<double, 27>> previous_mass_deposit;
 
     // E, UE, eta and Te as step 6 found them before building the push field, put
     // back once the push is done. The induction that follows then starts from
@@ -106,8 +106,8 @@ struct SolverWorkspace
     // One bit per B component: this edge uses A4 in both A and A^T.
     // Allocated only for order 4; fallback is selected at the edge, never face.
     std::vector<unsigned char> ohm_edge_cubic;
-    std::vector<DblVector> ohm_face_inverse_sqrt_density;
-    std::vector<DblVector> ohm_face_density;
+    std::vector<DblVector>     ohm_face_inverse_sqrt_density;
+    std::vector<DblVector>     ohm_face_density;
     // Pair order 4: B_k and n at the four quarter-point classes in the plane
     // perpendicular to k, indexed on the lower integer B_k lattice node.
     // A cache entry is shared by the two orientations of every face pair.
@@ -115,7 +115,7 @@ struct SolverWorkspace
     // Explicitly omitted from format-3 checkpoints and cleared on restore.
     // Keeping the operands separate avoids dividing by a small reconstructed
     // density before the symmetric endpoint bound has been applied.
-    std::array<std::vector<OhmPairMidpointSample>,4> ohm_pair_midpoint_samples;
+    std::array<std::vector<OhmPairMidpointSample>, 4> ohm_pair_midpoint_samples;
 
     // The magnetic field as one induction piece found it, kept while the
     // predictor walks B to the middle of that piece so that the piece itself can

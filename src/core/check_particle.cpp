@@ -43,22 +43,20 @@ inline index_t hi_limit(index_t nodes)
 
 inline bool is_outside_live_cells(const Grid& grid, index_t i, index_t j, index_t k)
 {
-    return i < guard_cells || i >= hi_limit(grid.size_x())
-        || j < guard_cells || j >= hi_limit(grid.size_y())
-        || k < guard_cells || k >= hi_limit(grid.size_z());
+    return i < guard_cells || i >= hi_limit(grid.size_x()) || j < guard_cells || j >= hi_limit(grid.size_y())
+           || k < guard_cells || k >= hi_limit(grid.size_z());
 }
 
 // What the cell a position falls in says about a particle standing there. The
 // removing checks of the move pass and the pure ones of the trial pass
 // (particle_mover.cpp, deposit_trial_moments) act on this one answer, so the
 // trial pass cannot keep a particle the move pass removes, or drop one it keeps.
-enum class CellVerdict
-{
+enum class CellVerdict {
     OutsideLive, // in the absorbing layer or beyond it
     Absorptive,
     Active,
-    Custom,      // the case's validator decides
-    Unusable     // none of the above: neither moved nor removed
+    Custom,  // the case's validator decides
+    Unusable // none of the above: neither moved nor removed
 };
 
 CellVerdict cell_verdict(const Grid& grid, const DblVector& pos)
@@ -84,8 +82,8 @@ CellVerdict cell_verdict(const Grid& grid, const DblVector& pos)
 }
 
 // Removes the particle when the verdict is one that removes, and records why.
-bool removed_for(CellVerdict verdict, Particles& particles, index_t p, const DblVector& pos, const Grid& grid,
-                 RemovalTally* tally)
+bool removed_for(
+    CellVerdict verdict, Particles& particles, index_t p, const DblVector& pos, const Grid& grid, RemovalTally* tally)
 {
     if (verdict == CellVerdict::OutsideLive) {
         particles.remove_later(p);
@@ -121,8 +119,7 @@ bool removed_for(CellVerdict verdict, Particles& particles, index_t p, const Dbl
 //
 // An answer the trial pass already got for this particle, at this position and
 // velocity, is taken as it is; the hook is asked only when there is none.
-bool passes_custom_cell(Particles& particles, index_t p, const Particle& particle, RemovalTally* tally,
-                        ValidatorAnswer answer)
+bool passes_custom_cell(Particles& particles, index_t p, const Particle& particle, RemovalTally* tally, ValidatorAnswer answer)
 {
     const bool accepted =
         answer == ValidatorAnswer::NotAsked ? lua_validate_particle(particle) : answer == ValidatorAnswer::Accepted;
@@ -151,12 +148,18 @@ void tally_faces(RemovalTally* tally, const DblVector& pos, const Grid& grid)
 
     const double h = PIC::Config::h();
 
-    if (pos.x < guard_cells * h) ++(*tally)[RemovedXLo];
-    if (pos.x >= hi_limit(grid.size_x()) * h) ++(*tally)[RemovedXHi];
-    if (pos.y < guard_cells * h) ++(*tally)[RemovedYLo];
-    if (pos.y >= hi_limit(grid.size_y()) * h) ++(*tally)[RemovedYHi];
-    if (pos.z < guard_cells * h) ++(*tally)[RemovedZLo];
-    if (pos.z >= hi_limit(grid.size_z()) * h) ++(*tally)[RemovedZHi];
+    if (pos.x < guard_cells * h)
+        ++(*tally)[RemovedXLo];
+    if (pos.x >= hi_limit(grid.size_x()) * h)
+        ++(*tally)[RemovedXHi];
+    if (pos.y < guard_cells * h)
+        ++(*tally)[RemovedYLo];
+    if (pos.y >= hi_limit(grid.size_y()) * h)
+        ++(*tally)[RemovedYHi];
+    if (pos.z < guard_cells * h)
+        ++(*tally)[RemovedZLo];
+    if (pos.z >= hi_limit(grid.size_z()) * h)
+        ++(*tally)[RemovedZHi];
 }
 
 bool is_particle_can_scatter(Particles& particles, index_t p, const Grid& grid, const DblVector& dr, RemovalTally* tally)
@@ -171,8 +174,7 @@ bool is_particle_can_scatter(Particles& particles, index_t p, const Grid& grid, 
 // The two scatter kernels used to carry a copy each of this check, the Standard
 // one described as the dr = 0 case of is_particle_can_scatter; both now read the
 // one verdict, and so does particle_would_move below.
-bool is_particle_can_move(Particles& particles, index_t p, const Grid& grid, RemovalTally* tally,
-                          ValidatorAnswer answer)
+bool is_particle_can_move(Particles& particles, index_t p, const Grid& grid, RemovalTally* tally, ValidatorAnswer answer)
 {
     if (particles.is_inactive(p))
         return false;
@@ -188,8 +190,8 @@ bool is_particle_can_move(Particles& particles, index_t p, const Grid& grid, Rem
     return false;
 }
 
-bool is_particle_can_move_standard(Particles& particles, index_t p, const Grid& grid, RemovalTally* tally,
-                                   ValidatorAnswer answer)
+bool is_particle_can_move_standard(
+    Particles& particles, index_t p, const Grid& grid, RemovalTally* tally, ValidatorAnswer answer)
 {
     return is_particle_can_move(particles, p, grid, tally, answer);
 }
@@ -245,18 +247,18 @@ bool check_particle_move(const Particle& particle, const Grid& grid, const DblVe
 
     // from_grid_to_point also uses to_idx internally; only safe when r is inside domain.
     Grid::NodeType point_val;
-    const bool     r_inside = particle.r.x >= 0.0 && particle.r.x < grid.size_x() * h && particle.r.y >= 0.0
+    const bool r_inside = particle.r.x >= 0.0 && particle.r.x < grid.size_x() * h && particle.r.y >= 0.0
                           && particle.r.y < grid.size_y() * h && particle.r.z >= 0.0 && particle.r.z < grid.size_z() * h;
     if (r_inside)
         PIC::from_grid_to_point(grid, particle.r, point_val);
 
-    const int         tid = omp_get_thread_num();
+    const int tid = omp_get_thread_num();
     // Rank as well as thread: under MPI the same thread number exists in every
     // rank, and without the suffix they would append to one file (see
     // Config::rank_suffix). Empty in a serial run.
     const std::string log_file_name =
         fmt::format("opic_thread_{}{}_check_particle_move_err.log", tid, PIC::Config::rank_suffix());
-    std::ofstream     ofs_log(log_file_name, std::ios_base::app);
+    std::ofstream ofs_log(log_file_name, std::ios_base::app);
 
     if (ofs_log) {
         fmt::print(ofs_log,

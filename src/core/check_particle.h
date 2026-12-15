@@ -18,8 +18,7 @@
 //
 // A corner crossing counts on both faces it crossed; the reasons are therefore
 // not exclusive and the total is not the number of particles.
-enum RemovalReason : int
-{
+enum RemovalReason : int {
     RemovedXLo = 0,
     RemovedXHi,
     RemovedYLo,
@@ -39,12 +38,7 @@ typedef std::array<size_t, RemovalReasonCount> RemovalTally;
 // deposit_trial_moments); the move pass that follows sees the same particle at
 // the same position and velocity and takes the kept answer, so the hook runs
 // once per particle and step. NotAsked makes the move pass ask for itself.
-enum class ValidatorAnswer : std::uint8_t
-{
-    NotAsked = 0,
-    Accepted,
-    Rejected
-};
+enum class ValidatorAnswer : std::uint8_t { NotAsked = 0, Accepted, Rejected };
 
 // Records which domain faces `pos` lies outside of. Does nothing when `tally`
 // is null, so the checks below can be called from contexts that do not report.
@@ -55,11 +49,8 @@ void tally_faces(RemovalTally* tally, const DblVector& pos, const Grid& grid);
  * equation of motion is solved for active particles only *
  * return true if particles is active, otherwise - false  *
  *********************************************************/
-bool is_particle_can_scatter(Particles&    particles,
-                             index_t       p,
-                             const Grid&   grid,
-                             const DblVector& dr,
-                             RemovalTally* tally = nullptr);
+bool is_particle_can_scatter(
+    Particles& particles, index_t p, const Grid& grid, const DblVector& dr, RemovalTally* tally = nullptr);
 bool is_particle_can_move(Particles&      particles,
                           index_t         p,
                           const Grid&     grid,

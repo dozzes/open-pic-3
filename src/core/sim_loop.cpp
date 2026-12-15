@@ -19,8 +19,11 @@
 #include "particles/particle_groups.h"
 #include "particles/particles.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <stdexcept>
 #include <optional>
 #include <string>
 #include <vector>
@@ -57,13 +60,24 @@ std::string particle_schedule_description([[maybe_unused]] bool schedule_given)
     // The top bit is the monotonic modifier, not a kind.
     const char* name = "other";
     switch (static_cast<unsigned>(kind) & 0x7FFFFFFFu) {
-        case omp_sched_static:  name = "static"; break;
-        case omp_sched_dynamic: name = "dynamic"; break;
-        case omp_sched_guided:  name = "guided"; break;
-        case omp_sched_auto:    name = "auto"; break;
-        default:                break;
+        case omp_sched_static:
+            name = "static";
+            break;
+        case omp_sched_dynamic:
+            name = "dynamic";
+            break;
+        case omp_sched_guided:
+            name = "guided";
+            break;
+        case omp_sched_auto:
+            name = "auto";
+            break;
+        default:
+            break;
     }
-    return fmt::format("{}{} (from {})", name, chunk > 0 ? fmt::format(",{}", chunk) : std::string(),
+    return fmt::format("{}{} (from {})",
+                       name,
+                       chunk > 0 ? fmt::format(",{}", chunk) : std::string(),
                        schedule_given ? "OMP_SCHEDULE" : "the thread-count rule");
 #elif defined(OPENPIC_PARTICLE_STATIC_SCHEDULE)
     return "static (fixed at build time)";
@@ -124,7 +138,7 @@ void capture_electron_energy(const Grid& grid, std::vector<double>& energy)
 #pragma omp parallel for
     for (index_t i = 0; i < count; ++i) {
         const Cell& cell = grid.raw_get_unchecked(i);
-        energy[i] = 1.5 * Constants::k_B() * cell.NP * cell.Te;
+        energy[i]        = 1.5 * Constants::k_B() * cell.NP * cell.Te;
     }
 }
 
@@ -148,7 +162,7 @@ bool consume_accepted_joule_heat(Grid& grid, Config::Parameters& params, SolverW
         return false;
 
     const index_t nx = grid.size_x(), ny = grid.size_y(), nz = grid.size_z();
-    const auto idx = [ny, nz](index_t i, index_t j, index_t k) {
+    const auto    idx = [ny, nz](index_t i, index_t j, index_t k) {
         return (static_cast<size_t>(i) * ny + j) * nz + k;
     };
     // Refuse invalid live recipients before changing either state or ledgers;
@@ -158,13 +172,12 @@ bool consume_accepted_joule_heat(Grid& grid, Config::Parameters& params, SolverW
             for (index_t k = 1; k < nz - 1; ++k) {
                 if (ws.joule_energy[idx(i, j, k)] == 0.0 || near_density_floor(grid, i, j, k))
                     continue;
-                const Cell& cell = grid(i, j, k);
+                const Cell&  cell     = grid(i, j, k);
                 const double capacity = 1.5 * Constants::k_B() * cell.NP;
-                const double energy = capacity * cell.Te;
-                const double heated = energy + ws.joule_energy[idx(i, j, k)];
-                if (!std::isfinite(cell.NP) || cell.NP <= 0.0 || !std::isfinite(cell.Te)
-                    || cell.Te < 0.0 || !(capacity > 0.0) || !std::isfinite(heated)
-                    || !std::isfinite(heated / capacity))
+                const double energy   = capacity * cell.Te;
+                const double heated   = energy + ws.joule_energy[idx(i, j, k)];
+                if (!std::isfinite(cell.NP) || cell.NP <= 0.0 || !std::isfinite(cell.Te) || cell.Te < 0.0
+                    || !(capacity > 0.0) || !std::isfinite(heated) || !std::isfinite(heated / capacity))
                     throw std::runtime_error("accepted Joule heat needs finite positive recipient density and energy");
             }
     // grid.Te is the accepted temperature at the CURRENT density, including
@@ -176,22 +189,22 @@ bool consume_accepted_joule_heat(Grid& grid, Config::Parameters& params, SolverW
     for (index_t i = 0; i < nx; ++i)
         for (index_t j = 0; j < ny; ++j)
             for (index_t k = 0; k < nz; ++k) {
-                const size_t n = idx(i, j, k);
-                const double heat = ws.joule_energy[n];
-                const bool eligible = i > 0 && i < nx - 1 && j > 0 && j < ny - 1
-                    && k > 0 && k < nz - 1 && !near_density_floor(grid, i, j, k);
+                const size_t n        = idx(i, j, k);
+                const double heat     = ws.joule_energy[n];
+                const bool   eligible = i > 0 && i < nx - 1 && j > 0 && j < ny - 1 && k > 0 && k < nz - 1
+                                        && !near_density_floor(grid, i, j, k);
                 if (!eligible) {
                     dropped += heat;
                     continue;
                 }
                 if (heat == 0.0)
                     continue;
-                Cell& cell = grid(i, j, k);
+                Cell&        cell    = grid(i, j, k);
                 const double minimum = 1.5 * Constants::k_B() * cell.NP * min_electron_temperature;
                 const double updated = ws.electron_energy[n] + heat;
                 floor_input += std::max(minimum - updated, 0.0);
                 ws.electron_energy[n] = std::max(updated, minimum);
-                cell.Te = ws.electron_energy[n] / (1.5 * Constants::k_B() * cell.NP);
+                cell.Te               = ws.electron_energy[n] / (1.5 * Constants::k_B() * cell.NP);
             }
     params.electron_energy_floor_input += floor_input * grid.cell_volume();
     params.electron_heat_dropped += dropped * grid.cell_volume();
@@ -206,7 +219,8 @@ bool consume_accepted_joule_heat(Grid& grid, Config::Parameters& params, SolverW
 // Te_end instead would multiply this pressure by n_trial / n_start as well
 // as putting the energy at the wrong time. Rebuild eta after this call so
 // temperature-dependent closures use the same temporary state as Ohm.
-void set_push_midpoint_temperature(Grid& grid, const std::vector<double>& energy_start,
+void set_push_midpoint_temperature(Grid&                      grid,
+                                   const std::vector<double>& energy_start,
                                    const std::vector<double>& energy_end)
 {
     const index_t count = grid.raw_size();
@@ -234,7 +248,7 @@ void hold_electron_fields(const Grid& grid, SolverWorkspace& workspace)
     workspace.held_Te.resize(n);
 #pragma omp parallel for
     for (index_t i = 0; i < n; ++i) {
-        const Cell& cell       = grid.raw_get_unchecked(i);
+        const Cell& cell      = grid.raw_get_unchecked(i);
         workspace.held_E[i]   = cell.E;
         workspace.held_UE[i]  = cell.UE;
         workspace.held_eta[i] = cell.eta;
@@ -264,6 +278,35 @@ void restore_held_fields(Grid& grid, const SolverWorkspace& workspace)
         cell.UE    = workspace.held_UE[i];
         cell.eta   = workspace.held_eta[i];
     }
+}
+
+// Each electron quantity is computed on the interior and then completed by its
+// Lua boundary hook; the two always go together. The fields built here drive
+// no induction, so Ohm's law gets a zero Joule interval.
+void update_eta(Grid& grid, const Config::Parameters& params, SolverWorkspace& workspace)
+{
+    update_Spitzer_coefficients(grid, params, workspace);
+    set_boundary_conditions("on_set_boundary_eta");
+}
+
+void update_electron_velocity(Grid& grid, const Config::Parameters& params, SolverWorkspace& workspace)
+{
+    calc_electrons_velocity(grid, params, workspace);
+    set_boundary_conditions("on_set_boundary_UE");
+}
+
+void update_electric_field(Grid& grid, Config::Parameters& params, SolverWorkspace& workspace)
+{
+    calc_electric_field(grid, params, workspace, 0.0);
+    set_boundary_conditions("on_set_boundary_EF");
+}
+
+// eta, Ue and E rebuilt in that order from the moments and Te now on the grid.
+void rebuild_ohm_fields(Grid& grid, Config::Parameters& params, SolverWorkspace& workspace)
+{
+    update_eta(grid, params, workspace);
+    update_electron_velocity(grid, params, workspace);
+    update_electric_field(grid, params, workspace);
 }
 
 void save_frame(Grid& grid, Particles& particles)
@@ -383,7 +426,8 @@ SimulationOutcome simulate(Grid& grid, Particles& particles)
         omp_set_schedule(max_threads >= 24 ? omp_sched_static : omp_sched_guided, 0);
 #endif
     if (Mpi::is_root())
-        console_write(fmt::format("  OpenMP: {} threads; particle loops: {}\n", max_threads,
+        console_write(fmt::format("  OpenMP: {} threads; particle loops: {}\n",
+                                  max_threads,
                                   particle_schedule_description(schedule_given)));
 
     // Field subcycling: each half step is N pieces of tau/(2N) with the ion
@@ -419,12 +463,12 @@ SimulationOutcome simulate(Grid& grid, Particles& particles)
     };
 
     std::vector<DensityGrid> thread_grids = make_thread_density_grids(grid);
-    DensityGrid dg_group(grid.size_x(), grid.size_y(), grid.size_z(), grid.step());
+    DensityGrid              dg_group(grid.size_x(), grid.size_y(), grid.size_z(), grid.step());
     // The case validator's answer per particle slot, asked once a step by the
     // trial pass and reused by the push.
     std::vector<ValidatorAnswer> validator_answers;
     // Pair/A2 share a physical deposited electron flux and thermal coupling.
-    const bool paired_thermal = params.ohm_edge_adjoint() && params.electron_energy_evolves();
+    const bool          paired_thermal = params.ohm_edge_adjoint() && params.electron_energy_evolves();
     std::vector<double> electron_energy_before_transport;
 
     // A resumed run takes the state the previous session ended with; step 0
@@ -452,17 +496,13 @@ SimulationOutcome simulate(Grid& grid, Particles& particles)
         // eta before the first half-advance: its Ohm's law pieces would otherwise
         // run with the eta = 0 the cells are built with. The initial dump then
         // shows the eta the run uses.
-        update_Spitzer_coefficients(grid, params, workspace);
-        set_boundary_conditions("on_set_boundary_eta");
+        update_eta(grid, params, workspace);
 
         // E before the first piece, whose predictor starts from the field on the
-        // grid; a zero there makes the first piece an explicit Euler step. It
-        // drives nothing, so it gets a zero interval.
-        calc_electrons_velocity(grid, params, workspace);
-        set_boundary_conditions("on_set_boundary_UE");
+        // grid; a zero there makes the first piece an explicit Euler step.
+        update_electron_velocity(grid, params, workspace);
         native_field_stage_record(grid, params, stage_time(0.0), "initial_ue");
-        calc_electric_field(grid, params, workspace, 0.0);
-        set_boundary_conditions("on_set_boundary_EF");
+        update_electric_field(grid, params, workspace);
         native_field_stage_record(grid, params, stage_time(0.0), "initial_ohm");
 
         if (energy_budget) {
@@ -492,12 +532,10 @@ SimulationOutcome simulate(Grid& grid, Particles& particles)
         advance_B_half();
 
         // --- STEP 2 ---
-        calc_electrons_velocity(grid, params, workspace);
-        set_boundary_conditions("on_set_boundary_UE");
+        update_electron_velocity(grid, params, workspace);
 
         // --- STEP 3 ---
-        update_Spitzer_coefficients(grid, params, workspace);
-        set_boundary_conditions("on_set_boundary_eta");
+        update_eta(grid, params, workspace);
         if (paired_thermal) {
             if (consume_accepted_joule_heat(grid, params, workspace))
                 set_boundary_conditions("on_set_boundary_Te");
@@ -511,8 +549,7 @@ SimulationOutcome simulate(Grid& grid, Particles& particles)
         sync_electron_energy_after_conduction(grid, params, workspace);
 
         // --- STEP 5 ---
-        update_Spitzer_coefficients(grid, params, workspace);
-        set_boundary_conditions("on_set_boundary_eta");
+        update_eta(grid, params, workspace);
 
         // --- STEP 6 --- The kept deposit stands half a step before the push,
         // the trial deposit half a step after it, so their half-sum stands at
@@ -520,19 +557,17 @@ SimulationOutcome simulate(Grid& grid, Particles& particles)
         // induction keeps its inputs (restored before step 10). Zero interval
         // throughout: the induction pieces already account for all of tau, and
         // counting these fields too would double the loss.
-        calc_electric_field(grid, params, workspace, 0.0);
-        set_boundary_conditions("on_set_boundary_EF");
+        update_electric_field(grid, params, workspace);
         hold_electron_fields(grid, workspace);
         if (paired_thermal) {
             set_push_midpoint_temperature(grid, electron_energy_before_transport, workspace.electron_energy);
-            update_Spitzer_coefficients(grid, params, workspace);
-            set_boundary_conditions("on_set_boundary_eta");
-            calc_electric_field(grid, params, workspace, 0.0);
-            set_boundary_conditions("on_set_boundary_EF");
+            update_eta(grid, params, workspace);
+            update_electric_field(grid, params, workspace);
         }
         timed(&BenchmarkTimings::trial_seconds, [&] {
             IonPushFieldScope ion_force(grid, workspace);
-            if (ion_force.active()) set_boundary_conditions("on_set_boundary_EF");
+            if (ion_force.active())
+                set_boundary_conditions("on_set_boundary_EF");
             reset_thread_density_grids(thread_grids);
             deposit_trial_moments(thread_grids, grid, particles, validator_answers);
             collect_to_main_grid(grid, thread_grids);
@@ -544,22 +579,21 @@ SimulationOutcome simulate(Grid& grid, Particles& particles)
         });
         if (paired_thermal)
             set_push_midpoint_temperature(grid, electron_energy_before_transport, workspace.electron_energy);
-        update_Spitzer_coefficients(grid, params, workspace);
-        set_boundary_conditions("on_set_boundary_eta");
-        calc_electrons_velocity(grid, params, workspace);
-        set_boundary_conditions("on_set_boundary_UE");
-        calc_electric_field(grid, params, workspace, 0.0);
-        set_boundary_conditions("on_set_boundary_EF");
+        rebuild_ohm_fields(grid, params, workspace);
         native_field_stage_record(grid, params, stage_time(half_time), "particle_push_field");
 
         // --- STEP 7 ---
         timed(&BenchmarkTimings::reset_density_seconds, [&] { reset_thread_density_grids(thread_grids); });
         timed(&BenchmarkTimings::move_half_seconds, [&] {
             IonPushFieldScope ion_force(grid, workspace);
-            if (ion_force.active()) set_boundary_conditions("on_set_boundary_EF");
-            move_particles_half_time(
-                thread_grids, grid, particles, ParticleGroups::all_particles_name, &validator_answers,
-                ion_force.active() ? &workspace.ion_push_E : nullptr);
+            if (ion_force.active())
+                set_boundary_conditions("on_set_boundary_EF");
+            move_particles_half_time(thread_grids,
+                                     grid,
+                                     particles,
+                                     ParticleGroups::all_particles_name,
+                                     &validator_answers,
+                                     ion_force.active() ? &workspace.ion_push_E : nullptr);
         });
         // The effective-force boundary callback must see the same midpoint Te
         // that was used to build this stage's Spitzer eta and pressure. Restore
@@ -584,9 +618,8 @@ SimulationOutcome simulate(Grid& grid, Particles& particles)
         // --- STEP 9 --- div B while B stands at the push; the frame itself is
         // written at step 11, once B has closed the step.
         if (Config::is_on_save_step()) {
-            timed(&BenchmarkTimings::diagnostics_seconds, [&] {
-                magnetic_diagnostics.record(grid, params, step, MagneticDiagnosticPhase::HalfStep, true);
-            });
+            timed(&BenchmarkTimings::diagnostics_seconds,
+                  [&] { magnetic_diagnostics.record(grid, params, step, MagneticDiagnosticPhase::HalfStep, true); });
         }
 
         // --- STEP 10 --- Hyper-resistivity is applied once per ion step,
@@ -598,10 +631,8 @@ SimulationOutcome simulate(Grid& grid, Particles& particles)
         // density. Freeze the dynamic closure from this half-step's actual state,
         // rather than restoring the pre-trial coefficient for its induction and
         // Joule heat. Constant/None and the cold path retain their exact staging.
-        if (paired_thermal && (params.eta_temperature_scaling() || params.kappa_closure())) {
-            update_Spitzer_coefficients(grid, params, workspace);
-            set_boundary_conditions("on_set_boundary_eta");
-        }
+        if (paired_thermal && (params.eta_temperature_scaling() || params.kappa_closure()))
+            update_eta(grid, params, workspace);
         MagneticEnergy magnetic_half;
         if (energy_budget)
             magnetic_half = measure_magnetic_energy(grid);
@@ -614,12 +645,7 @@ SimulationOutcome simulate(Grid& grid, Particles& particles)
             }
             // Refresh for every thermal paired endpoint, including eta=0.
             // A heat-dependent refresh would make the Hall staging discontinuous.
-            update_Spitzer_coefficients(grid, params, workspace);
-            set_boundary_conditions("on_set_boundary_eta");
-            calc_electrons_velocity(grid, params, workspace);
-            set_boundary_conditions("on_set_boundary_UE");
-            calc_electric_field(grid, params, workspace, 0.0);
-            set_boundary_conditions("on_set_boundary_EF");
+            rebuild_ohm_fields(grid, params, workspace);
         }
         if (energy_budget)
             energy_budget->write_step(params, magnetic_half, measure_magnetic_energy(grid));
@@ -636,12 +662,7 @@ SimulationOutcome simulate(Grid& grid, Particles& particles)
         if (Config::is_on_save_step()) {
             timed(&BenchmarkTimings::diagnostics_seconds, [&] {
                 hold_electron_fields(grid, workspace);
-                update_Spitzer_coefficients(grid, params, workspace);
-                set_boundary_conditions("on_set_boundary_eta");
-                calc_electrons_velocity(grid, params, workspace);
-                set_boundary_conditions("on_set_boundary_UE");
-                calc_electric_field(grid, params, workspace, 0.0);
-                set_boundary_conditions("on_set_boundary_EF");
+                rebuild_ohm_fields(grid, params, workspace);
                 restore_held_Te(grid, workspace);
                 // The grid as the frame holds it, checked before anything of it
                 // is written. It is replicated; a root throw reaches Mpi::abort

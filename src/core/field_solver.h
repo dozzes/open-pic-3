@@ -100,9 +100,9 @@ inline double whistler_tau_limit(double NP, double B, const Config::Parameters& 
         return std::numeric_limits<double>::infinity();
     // Q* K Q can increase the spatial operator norm. This conservative factor
     // is an analytic global bound, not a local nonlinear stability guarantee.
-    const double correction = params.ohm_experimental_spectral_correction
-        ? hall_spectral_correction_norm_squared_bound
-        : params.ohm_experimental_compatible_curl ? Constants::pi()*Constants::pi()/4.0 : 1.0;
+    const double correction = params.ohm_experimental_spectral_correction ? hall_spectral_correction_norm_squared_bound
+                              : params.ohm_experimental_compatible_curl   ? Constants::pi() * Constants::pi() / 4.0
+                                                                          : 1.0;
     return whistler_curl_reach(params.magnetic_field_alg) / correction * 4.0 * params.h * params.h * NP * Constants::e()
            / (std::sqrt(3.0) * Constants::c() * B);
 }
@@ -137,14 +137,18 @@ inline bool face_has_plasma(const Cell& a, const Cell& b, const Config::Paramete
 // able to ask for a third of a half step.
 
 // One application of Faraday's law, finite-difference curl (production).
-void calc_magnetic_field_half_time(Grid& grid, const Config::Parameters& params, SolverWorkspace& workspace,
-                                   double dt_fraction = 1.0);
+void calc_magnetic_field_half_time(Grid&                     grid,
+                                   const Config::Parameters& params,
+                                   SolverWorkspace&          workspace,
+                                   double                    dt_fraction = 1.0);
 
 // The same with a spectral (FFT) curl. Experimental: non-periodic
 // boundaries make it unusable for production physics (see PSTD status in the
 // User Guide); kept for method development.
-void calc_magnetic_field_pstd_half_time(Grid& grid, const Config::Parameters& params, SolverWorkspace& workspace,
-                                        double dt_fraction = 1.0);
+void calc_magnetic_field_pstd_half_time(Grid&                     grid,
+                                        const Config::Parameters& params,
+                                        SolverWorkspace&          workspace,
+                                        double                    dt_fraction = 1.0);
 
 // Electron velocity from Ampere's law: Ue = Ui - (c/4*pi*e)*curl(B)/n.
 void calc_electrons_velocity(Grid& grid, const Config::Parameters& params, SolverWorkspace& workspace);
@@ -170,8 +174,7 @@ void calc_electrons_velocity(Grid& grid, const Config::Parameters& params, Solve
 // in the function depends on it; only the caller knows how many times it is
 // about to be called within a step, and so only the caller can divide the step
 // between the calls.
-void calc_electric_field(Grid& grid, Config::Parameters& params, SolverWorkspace& workspace,
-                         double dissipation_dt);
+void calc_electric_field(Grid& grid, Config::Parameters& params, SolverWorkspace& workspace, double dissipation_dt);
 
 // Which field the caller has to sweep its boundary conditions over between the
 // stages of one induction piece. The piece belongs to the solver while the
@@ -202,8 +205,11 @@ enum class FieldStage { MagneticField, ElectronVelocity, ElectricField };
 // the particle push field, use zero. Boundary callbacks are made after each
 // accepted B stage and after its electron velocity and electric field. SSPRK3
 // additionally synchronizes the initial B before its first RHS evaluation.
-void advance_magnetic_field_piece(Grid& grid, Config::Parameters& params, SolverWorkspace& workspace,
-                                  double dt_fraction, double dissipation_dt,
+void advance_magnetic_field_piece(Grid&                                  grid,
+                                  Config::Parameters&                    params,
+                                  SolverWorkspace&                       workspace,
+                                  double                                 dt_fraction,
+                                  double                                 dissipation_dt,
                                   const std::function<void(FieldStage)>& sync);
 
 } // namespace PIC

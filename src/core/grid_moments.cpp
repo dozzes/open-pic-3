@@ -202,8 +202,7 @@ void save_turned_planes(const Grid& grid, const DensityGrid& dg_group, const std
 
     std::filesystem::create_directories(observer_turns_directory);
     for (index_t k = from; k < to; ++k) {
-        const std::string prefix =
-            fmt::format("{}/{}_z_{}_turn{:g}", observer_turns_directory, group_name, k, alpha_deg);
+        const std::string prefix = fmt::format("{}/{}_z_{}_turn{:g}", observer_turns_directory, group_name, k, alpha_deg);
         const std::string name = create_out_file_name(prefix, "grd", Config::current_time_step());
         FILE*             out  = fopen(name.c_str(), "w");
         if (!out) {
@@ -259,7 +258,7 @@ void collect_to_main_grid(Grid& target, const std::vector<DensityGrid>& thread_g
     print_tm("collect_to_main_grid");
     target.reset_current();
     target.add_current(thread_grids);
-    ParticleMass::collect(target,thread_grids);
+    ParticleMass::collect(target, thread_grids);
 }
 
 void set_threshold(Grid& grid, FloorLog log)
@@ -336,7 +335,7 @@ void save_raw_deposit(const Grid& grid, SolverWorkspace& workspace)
         const Cell& cell = grid.raw_get_unchecked(n);
         saved[n]         = RawMoments{cell.NP, cell.UP, cell.UP_NP};
     }
-    ParticleMass::save(grid,workspace);
+    ParticleMass::save(grid, workspace);
 }
 
 // Weight, face momentum and face weight are each averaged, so the velocity the
@@ -355,7 +354,7 @@ void average_with_previous_deposit(Grid& grid, const SolverWorkspace& workspace)
         cell.UP    = 0.5 * (cell.UP + saved[n].UP);
         cell.UP_NP = 0.5 * (cell.UP_NP + saved[n].UP_NP);
     }
-    ParticleMass::average(grid,workspace);
+    ParticleMass::average(grid, workspace);
 }
 
 void deposit_group_observer(Grid&                     grid,
@@ -416,10 +415,15 @@ void save_group_grids(Grid& grid, DensityGrid& dg_group, std::vector<DensityGrid
 {
     // Observer only: background Q4 is measured on the SAME CIC particle
     // density as the baseline. The force solver retains its quadratic density.
-    struct CommonDensityObserver {
-        ScatterAlg saved=Config::scatter_alg();
-        CommonDensityObserver(){if(saved==ScatterAlg::CompatibleQuadratic)Config::set_scatter_alg(ScatterAlg::Standard);}
-        ~CommonDensityObserver(){Config::set_scatter_alg(saved);}
+    struct CommonDensityObserver
+    {
+        ScatterAlg saved = Config::scatter_alg();
+        CommonDensityObserver()
+        {
+            if (saved == ScatterAlg::CompatibleQuadratic)
+                Config::set_scatter_alg(ScatterAlg::Standard);
+        }
+        ~CommonDensityObserver() { Config::set_scatter_alg(saved); }
     } observer;
 
     const bool turns = Config::parameters().save_observer_turns;

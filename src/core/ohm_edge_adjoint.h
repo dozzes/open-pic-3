@@ -48,7 +48,6 @@ namespace PIC {
 // valid with masks, but this spectral variant does not inherit Pair4's order-4
 // isolated-transfer accuracy or establish temporal/nonuniform accuracy.
 void validate_ohm_edge_adjoint_parameters(const Config::Parameters& params);
-void calc_electric_field_edge_adjoint(Grid& grid, const Config::Parameters& params,
-                                      SolverWorkspace& workspace);
+void calc_electric_field_edge_adjoint(Grid& grid, const Config::Parameters& params, SolverWorkspace& workspace);
 
 } // namespace PIC

@@ -24,9 +24,9 @@ double compatible_hall_derivative10(double kh);
 // No finite-boundary or masked-domain projector is implemented by this helper.
 // Integration must reject those geometries. Input/output may alias; any failure
 // leaves output unchanged. The FFT is used only for the orthogonal projection.
-void apply_compatible_hall_curl(const std::vector<DblVector>& input,
-                                std::vector<DblVector>& output,
-                                const std::array<std::size_t,3>& full_shape,
-                                bool adjoint);
+void apply_compatible_hall_curl(const std::vector<DblVector>&     input,
+                                std::vector<DblVector>&           output,
+                                const std::array<std::size_t, 3>& full_shape,
+                                bool                              adjoint);
 
 } // namespace PIC

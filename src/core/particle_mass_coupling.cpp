@@ -1,39 +1,55 @@
 #include "core/particle_mass_coupling.h"
 #include "mpi/mpi_runtime.h"
+
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <omp.h>
+
 namespace PIC {
-// Blocks emptied by reset() wait here for the next pass.
+
+// Blocks emptied by reset() wait here for the next pass, so a pass reuses the
+// memory of the previous one instead of allocating it again.
 struct MassDepositPool
 {
     std::mutex                            mutex;
     std::vector<std::vector<MassDeposit>> free;
 };
+
 } // namespace PIC
+
 namespace PIC::ParticleMass {
+
 namespace {
+
+// The 27 moments of one cell: the charge-weighted products of the quadratic
+// Bernstein polynomials of the three offsets within the cell, at
+// [(9 * a) + (3 * b) + c] for the powers a, b, c along x, y, z.
 using Moment = std::array<double, 27>;
-// Every block but a thread's last is full, so deposit n of a thread lies in
-// its block n >> block_bits.
+
+// Records are kept in blocks of block_size. Every block but a thread's last
+// is full, so record n of a thread lies in its block n >> block_bits.
 constexpr int    block_bits = 16;
 constexpr size_t block_size = size_t(1) << block_bits;
+
 template <class G> size_t flat(const G& g, int i, int j, int k)
 {
     return (size_t(i) * g.size_y() + j) * g.size_z() + k;
 }
+
 template <class G> bool inside(const G& g, int i, int j, int k)
 {
     return i >= 0 && j >= 0 && k >= 0 && i < int(g.size_x()) && j < int(g.size_y()) && k < int(g.size_z());
 }
+
+// The cell a record lies in. Its position is stored in cell units.
 template <class G> size_t cell(const G& g, const MassDeposit& d)
 {
     return flat(g, int(std::floor(d.x)), int(std::floor(d.y)), int(std::floor(d.z)));
 }
-// The products of quadratic Bernstein weights of the offsets within the cell.
+
 void accumulate(Moment& m, const MassDeposit& d)
 {
     const double x = d.x - int(std::floor(d.x)), y = d.y - int(std::floor(d.y)), z = d.z - int(std::floor(d.z));
@@ -45,6 +61,7 @@ void accumulate(Moment& m, const MassDeposit& d)
             for (int c = 0; c < 3; ++c)
                 m[(a * 3 + b) * 3 + c] += d.q * bx[a] * by[b] * bz[c];
 }
+
 std::vector<MassDeposit> take_block(MassDepositPool& pool)
 {
     {
@@ -59,6 +76,9 @@ std::vector<MassDeposit> take_block(MassDepositPool& pool)
     block.reserve(block_size);
     return block;
 }
+
+// The moment index whose power is r along axis and u, v along the transverse
+// axes a and b.
 int power(int axis, int a, int b, int r, int u, int v)
 {
     int p[3];
@@ -68,6 +88,7 @@ int power(int axis, int a, int b, int r, int u, int v)
     return (p[0] * 3 + p[1]) * 3 + p[2];
 }
 } // namespace
+
 void reset(std::vector<DensityGrid>& grids)
 {
     if (Config::scatter_alg() != ScatterAlg::CompatibleQuadratic) {
@@ -76,6 +97,7 @@ void reset(std::vector<DensityGrid>& grids)
         return;
     }
 
+    // All thread grids share one pool; the first grid that has one supplies it.
     std::shared_ptr<MassDepositPool> pool;
     for (const auto& g : grids)
         if (g.particle_mass && g.particle_mass->pool) {
@@ -97,6 +119,7 @@ void reset(std::vector<DensityGrid>& grids)
         data.lost = false;
     }
 }
+
 void deposit(DensityGrid& g, const DblVector& r, double q)
 {
     if (!g.particle_mass)
@@ -107,6 +130,9 @@ void deposit(DensityGrid& g, const DblVector& r, double q)
     const MassDeposit d{r.x / h, r.y / h, r.z / h, q};
     if (!inside(g, int(std::floor(d.x)), int(std::floor(d.y)), int(std::floor(d.z))))
         throw std::runtime_error("Mass deposit outside owned grid");
+
+    // A failed allocation marks the grid as lost, so that collect() refuses
+    // an incomplete mass instead of using it.
     auto& data = *g.particle_mass;
     if (data.deposits.empty() || data.deposits.back().size() == block_size) {
         try {
@@ -120,6 +146,7 @@ void deposit(DensityGrid& g, const DblVector& r, double q)
     }
     data.deposits.back().push_back(d);
 }
+
 void collect(Grid& g, const std::vector<DensityGrid>& thread)
 {
     if (Config::scatter_alg() != ScatterAlg::CompatibleQuadratic) {
@@ -171,7 +198,7 @@ void collect(Grid& g, const std::vector<DensityGrid>& thread)
     for (index_t n = 0; n < cells; ++n) {
         std::uint32_t next = start[n];
         for (int t = 0; t < threads; ++t) {
-            const std::uint32_t count       = run_end[size_t(t) * cells + n];
+            const std::uint32_t count      = run_end[size_t(t) * cells + n];
             run_end[size_t(t) * cells + n] = next;
             next += count;
         }
@@ -200,6 +227,7 @@ void collect(Grid& g, const std::vector<DensityGrid>& thread)
         }
     }
 }
+
 void save(const Grid& g, SolverWorkspace& ws)
 {
     if (Config::scatter_alg() == ScatterAlg::CompatibleQuadratic && g.particle_mass)
@@ -207,6 +235,7 @@ void save(const Grid& g, SolverWorkspace& ws)
     else
         ws.previous_mass_deposit.clear();
 }
+
 void average(Grid& g, const SolverWorkspace& ws)
 {
     if (Config::scatter_alg() != ScatterAlg::CompatibleQuadratic || !g.particle_mass)
@@ -221,6 +250,7 @@ void average(Grid& g, const SolverWorkspace& ws)
             current[n][r] = .5 * (current[n][r] + previous[n][r]);
     g.particle_mass->dirty = true;
 }
+
 bool prepare(Grid& g)
 {
     if (Config::scatter_alg() != ScatterAlg::CompatibleQuadratic)
@@ -241,10 +271,13 @@ bool prepare(Grid& g)
     first.resize(g.raw_size());
     auto& second = data.second;
     second.resize(g.raw_size());
+    // For each edge axis, a positive separable contraction in three passes:
+    // first reduces the power along the edge with the S2 weights, keeping the
+    // two transverse powers; second and coupling then reduce the powers along
+    // b and a with the nearest-neighbour S1/S2 couplings, leaving two corner
+    // values per transverse axis. Cells outside the grid count as empty.
     for (int axis = 0; axis < 3; ++axis) {
         int a = (axis + 1) % 3, b = (axis + 2) % 3;
-        // Positive separable contraction: S2 along the edge, then the two
-        // nearest-neighbour S1/S2 transport couplings transverse to it.
 #pragma omp parallel for collapse(3)
         for (int i = 0; i < nx; ++i)
             for (int j = 0; j < ny; ++j)
@@ -297,8 +330,10 @@ bool prepare(Grid& g)
     dirty = false;
     return true;
 }
+
 const std::vector<std::array<double, 12>>& weights(const Grid& g)
 {
     return g.particle_mass.value().coupling;
 }
+
 } // namespace PIC::ParticleMass

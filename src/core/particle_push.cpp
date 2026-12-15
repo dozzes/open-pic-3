@@ -10,13 +10,15 @@
 namespace PIC {
 
 IonPushFieldScope::IonPushFieldScope(Grid& grid, SolverWorkspace& workspace)
-    : grid_(grid), workspace_(workspace)
+    : grid_(grid)
+    , workspace_(workspace)
 {
+    // Swapped in rather than copied, and swapped back in the destructor.
     if (!Config::parameters().ohmic_bulk_reaction())
         return;
     if (workspace_.ion_push_E.size() != grid_.raw_size())
         throw std::logic_error("Ohmic ion reaction requires the current stage's Ohm field");
-    for (size_t i=0; i<grid_.raw_size(); ++i)
+    for (size_t i = 0; i < grid_.raw_size(); ++i)
         std::swap(grid_.raw_get_unchecked(i).E, workspace_.ion_push_E[i]);
     active_ = true;
 }
@@ -24,12 +26,13 @@ IonPushFieldScope::IonPushFieldScope(Grid& grid, SolverWorkspace& workspace)
 IonPushFieldScope::~IonPushFieldScope()
 {
     if (active_)
-        for (size_t i=0; i<grid_.raw_size(); ++i)
+        for (size_t i = 0; i < grid_.raw_size(); ++i)
             std::swap(grid_.raw_get_unchecked(i).E, workspace_.ion_push_E[i]);
 }
 
 namespace {
 
+// q/m in CGS units, from the group's charge and mass in units of e and m_p.
 double charge_to_mass(const Particle& particle)
 {
     const ParticleGroups::ParticleGroup& group = *ParticleGroups::groups_by_id_table()[particle.group_id];
@@ -44,7 +47,8 @@ void push_particle_std(const Grid& grid, Particle& rp, DblVector* gathered_elect
     DblVector Ep;
     gather_edge(grid, rp.r, &Cell::B, Bp);
     gather_face(grid, rp.r, &Cell::E, Ep);
-    if (gathered_electric_field) *gathered_electric_field = Ep;
+    if (gathered_electric_field)
+        *gathered_electric_field = Ep;
 
     const double tau_qm   = Config::tau() * charge_to_mass(rp);
     const double tau_2qmc = 0.5 * tau_qm / Constants::c();
@@ -70,6 +74,7 @@ void push_particle_std(const Grid& grid, Particle& rp, DblVector* gathered_elect
     rp.v.z = D * (A * b - a * B + ac * A + bc * B + C + c2 * C);
 }
 
+// Boris: half an electric kick, a rotation about B, the second half kick.
 void push_particle_Boris_impl(const Grid& grid, Particle& particle, DblVector* gathered_electric_field)
 {
     DblVector B;

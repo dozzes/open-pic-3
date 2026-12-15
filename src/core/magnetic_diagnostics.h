@@ -17,8 +17,7 @@ double native_magnetic_divergence(const Grid& grid, index_t i, index_t j, index_
 
 // The eight cell centres surrounding a divergence node. The solver's own
 // held-field rule classifies them, including the configurable density floor.
-unsigned native_magnetic_held_neighbors(const Grid& grid, const Config::Parameters& params,
-                                       index_t i, index_t j, index_t k);
+unsigned native_magnetic_held_neighbors(const Grid& grid, const Config::Parameters& params, index_t i, index_t j, index_t k);
 
 enum class MagneticDiagnosticPhase { Initial, HalfStep, FullStep };
 
@@ -27,13 +26,16 @@ enum class MagneticDiagnosticPhase { Initial, HalfStep, FullStep };
 // that has not begun allocates no arrays and record() does nothing.
 class MagneticDiagnostics
 {
-public:
+  public:
     // Optional particles are fingerprinted slot by slot, without padding.
     // Under MPI this records the root rank's local partition, explicitly
     // labelled in the state table; the driver does not gather other ranks.
     void begin(const Grid& grid, const Config::Parameters& params, const Particles* particles = nullptr);
-    void record(const Grid& grid, const Config::Parameters& params, index_t step,
-                MagneticDiagnosticPhase phase, bool save_map = false);
+    void record(const Grid&               grid,
+                const Config::Parameters& params,
+                index_t                   step,
+                MagneticDiagnosticPhase   phase,
+                bool                      save_map = false);
 
     // For the checkpoint (io/checkpoint.h): the divergence the run began with
     // is what every later row is measured against, so a resumed run carries it
@@ -49,11 +51,11 @@ public:
             log_.flush();
     }
 
-private:
-    index_t nx_ = 0, ny_ = 0, nz_ = 0;
-    double h_ = 0.0, b_scale_ = 0.0;
+  private:
+    index_t             nx_ = 0, ny_ = 0, nz_ = 0;
+    double              h_ = 0.0, b_scale_ = 0.0;
     std::vector<double> initial_divergence_;
-    std::ofstream log_;
+    std::ofstream       log_;
 };
 
 } // namespace PIC

@@ -18,13 +18,14 @@ class IonPushFieldScope
   public:
     IonPushFieldScope(Grid& grid, SolverWorkspace& workspace);
     ~IonPushFieldScope();
-    IonPushFieldScope(const IonPushFieldScope&) = delete;
+    IonPushFieldScope(const IonPushFieldScope&)            = delete;
     IonPushFieldScope& operator=(const IonPushFieldScope&) = delete;
-    bool active() const noexcept { return active_; }
+    bool               active() const noexcept { return active_; }
+
   private:
-    Grid& grid_;
+    Grid&            grid_;
     SolverWorkspace& workspace_;
-    bool active_ = false;
+    bool             active_ = false;
 };
 
 // Velocity over the whole step, (n-1)*tau -> n*tau, with the selected pusher in

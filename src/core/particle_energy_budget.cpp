@@ -14,6 +14,7 @@ namespace PIC {
 
 namespace {
 
+// Written by the mover once per step, read by write_step after it.
 std::vector<ParticleEnergyBudget> last_step_budget;
 
 void add_removals(std::map<unsigned, ParticleRemovalEnergy>& dest, const std::map<unsigned, ParticleRemovalEnergy>& src)
@@ -26,6 +27,7 @@ void add_removals(std::map<unsigned, ParticleRemovalEnergy>& dest, const std::ma
     }
 }
 
+// CSV quoting: the field in double quotes, any quote inside it doubled.
 std::string csv_quoted(const std::string& value)
 {
     std::string quoted = "\"";
@@ -94,13 +96,15 @@ void validate_energy_budget_parameters(const Config::Parameters& params)
 {
     if (!params.save_energy_budget)
         return;
+    // The ledger books only the electric work on the ions and the energy of
+    // removed particles. Every setting excluded here changes the energy in a
+    // way it does not book, so the budget could not close.
     if (Mpi::enabled() || params.process_num != 1 || params.process_rank != 0
         || params.particle_push_alg != ParticlePushAlg::Boris || !params.cold_electrons_enabled
         || params.resistivity != 0.0 || params.kappa_friction != 0.0 || params.hyper_resistivity != 0.0
         || params.electron_thermal_diffusivity != 0.0 || params.magnetic_field_alg != MagneticFieldAlg::FDTD
-        || params.field_time_integrator != FieldTimeIntegrator::MidpointPredictorCorrector
-        || params.isotropic_curl_enabled || params.curl_grid_filter_active() || params.use_filtering
-        || params.ohm_experimental_compatible_curl)
+        || params.field_time_integrator != FieldTimeIntegrator::MidpointPredictorCorrector || params.isotropic_curl_enabled
+        || params.curl_grid_filter_active() || params.use_filtering || params.ohm_experimental_compatible_curl)
         throw std::invalid_argument("save_energy_budget requires serial cold Boris, eta=kappa=hyper=chi=0, "
                                     "FDTD MidpointPredictorCorrector with ordinary curl and no filters");
 }
@@ -156,6 +160,7 @@ void EnergyBudgetOutput::begin(const Grid& grid, const Particles& particles)
         previous_retained_[particle.group_id] += energy;
     }
 
+    // The starting kinetic energy is what the first step compares K_before with.
     const MagneticEnergy magnetic = measure_magnetic_energy(grid);
     for (size_t gi = 0; gi < table.size(); ++gi)
         initial << gi << ',' << csv_quoted(table[gi]->name) << ',' << previous_retained_[gi] << ',' << magnetic.all
@@ -175,6 +180,10 @@ void EnergyBudgetOutput::write_step(const Config::Parameters& params, const Magn
     const auto   step    = params.current_time_step;
     const double time    = static_cast<double>(step) * params.tau;
     double       kinetic = 0.0;
+    // residual_push is the push's own energy error; residual_population is
+    // what remains of the whole step's change after the work and the removals.
+    // K_between_movers is the change between the end of the previous step and
+    // the start of this one, which no mover books.
     for (size_t gi = 0; gi < table.size(); ++gi) {
         const ParticleEnergyBudget& row  = ledgers[gi];
         const std::string           name = csv_quoted(table[gi]->name);
@@ -184,9 +193,10 @@ void EnergyBudgetOutput::write_step(const Config::Parameters& params, const Magn
                 << row.removed_after << ',' << row.count_before << ',' << row.count_pushed << ',' << row.count_retained
                 << ',' << row.ni_before << ',' << row.ni_retained << ','
                 << row.after_push - row.before_push - row.electric_work - row.reaction_work << ','
-                << row.retained - row.before - row.electric_work - row.reaction_work + row.removed_before + row.removed_after << ','
-                << row.push_residual_sum << ',' << previous_retained_[gi] << ',' << row.before - previous_retained_[gi]
-                << ',' << row.reaction_work << '\n';
+                << row.retained - row.before - row.electric_work - row.reaction_work + row.removed_before
+                       + row.removed_after
+                << ',' << row.push_residual_sum << ',' << previous_retained_[gi] << ','
+                << row.before - previous_retained_[gi] << ',' << row.reaction_work << '\n';
         previous_retained_[gi] = row.retained;
 
         for (const bool before_push : {true, false})

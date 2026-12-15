@@ -47,9 +47,7 @@ void smooth_te_binomial(const Grid& grid, SolverWorkspace& ws, int passes)
             for (index_t y = 0; y < ny; ++y)
                 for (index_t z = 0; z < nz; ++z) {
                     const size_t i = idx(x, y, z);
-                    b[i]           = (x > 0 && x < nx - 1)
-                                        ? 0.25 * (a[idx(x - 1, y, z)] + 2.0 * a[i] + a[idx(x + 1, y, z)])
-                                        : a[i];
+                    b[i] = (x > 0 && x < nx - 1) ? 0.25 * (a[idx(x - 1, y, z)] + 2.0 * a[i] + a[idx(x + 1, y, z)]) : a[i];
                 }
 
 #pragma omp parallel for
@@ -57,9 +55,7 @@ void smooth_te_binomial(const Grid& grid, SolverWorkspace& ws, int passes)
             for (index_t y = 0; y < ny; ++y)
                 for (index_t z = 0; z < nz; ++z) {
                     const size_t i = idx(x, y, z);
-                    a[i]           = (y > 0 && y < ny - 1)
-                                        ? 0.25 * (b[idx(x, y - 1, z)] + 2.0 * b[i] + b[idx(x, y + 1, z)])
-                                        : b[i];
+                    a[i] = (y > 0 && y < ny - 1) ? 0.25 * (b[idx(x, y - 1, z)] + 2.0 * b[i] + b[idx(x, y + 1, z)]) : b[i];
                 }
 
 #pragma omp parallel for
@@ -67,9 +63,7 @@ void smooth_te_binomial(const Grid& grid, SolverWorkspace& ws, int passes)
             for (index_t y = 0; y < ny; ++y)
                 for (index_t z = 0; z < nz; ++z) {
                     const size_t i = idx(x, y, z);
-                    b[i]           = (z > 0 && z < nz - 1)
-                                        ? 0.25 * (a[idx(x, y, z - 1)] + 2.0 * a[i] + a[idx(x, y, z + 1)])
-                                        : a[i];
+                    b[i] = (z > 0 && z < nz - 1) ? 0.25 * (a[idx(x, y, z - 1)] + 2.0 * a[i] + a[idx(x, y, z + 1)]) : a[i];
                 }
 
         a.swap(b);
@@ -212,18 +206,17 @@ void update_Spitzer_coefficients(Grid& grid, const Config::Parameters& params, S
     const double eta_stab = resistive_stability_ceiling(params);
     const double eta_ceil = params.spitzer_eta_ceil();
 
-    const bool use_kappa = params.kappa_closure();
+    const bool use_kappa           = params.kappa_closure();
     const bool temperature_scaling = params.eta_temperature_scaling();
-    const bool hold_reference = params.hold_rarefied_temperature();
-    const bool reject_limit = params.resistive_stability_policy == ResistiveStabilityPolicy::RejectOnExceed;
+    const bool hold_reference      = params.hold_rarefied_temperature();
+    const bool reject_limit        = params.resistive_stability_policy == ResistiveStabilityPolicy::RejectOnExceed;
     // Refuse outside OpenMP regions: throwing through an OpenMP worker aborts
     // the process instead of reporting a configuration failure to the caller.
     auto check_limit = [&](double candidate) {
         if (reject_limit && candidate > eta_stab) {
             std::ostringstream message;
             message.precision(17);
-            message << "Resistive stability limit exceeded: requested eta=" << candidate
-                    << ", eta_stab=" << eta_stab
+            message << "Resistive stability limit exceeded: requested eta=" << candidate << ", eta_stab=" << eta_stab
                     << ". Decrease the field step or explicitly choose cap_current.";
             throw std::runtime_error(message.str());
         }
@@ -260,8 +253,9 @@ void update_Spitzer_coefficients(Grid& grid, const Config::Parameters& params, S
     }
 
     // Preserve the old scratch computation for legacy decks, including kappa.
-    const bool use_smooth = (params.resistive_closure_kind == ResistiveClosureKind::Legacy
-                                ? Te_ref > 0.0 : temperature_scaling) && smooth_passes > 0;
+    const bool use_smooth =
+        (params.resistive_closure_kind == ResistiveClosureKind::Legacy ? Te_ref > 0.0 : temperature_scaling)
+        && smooth_passes > 0;
     if (use_smooth)
         smooth_te_binomial(grid, ws, smooth_passes);
 
@@ -289,8 +283,9 @@ void update_Spitzer_coefficients(Grid& grid, const Config::Parameters& params, S
                     // drag reads too -- that is what makes the two forces cancel.
                     const double ne = std::max(cell.NP, params.dens_cutoff);
                     if (reject_limit)
-                        maximum_requested_eta = std::max(maximum_requested_eta,
-                            params.kappa_friction * params.kappa_B_ref / (Constants::c() * Constants::e() * ne));
+                        maximum_requested_eta =
+                            std::max(maximum_requested_eta,
+                                     params.kappa_friction * params.kappa_B_ref / (Constants::c() * Constants::e() * ne));
                     cell.eta = kappa_eta(params, ne);
                     continue;
                 }
@@ -338,16 +333,17 @@ void update_Spitzer_coefficients(Grid& grid, const Config::Parameters& params, S
                 // predicate, so the temperature this eta was computed from is
                 // still the cell's temperature when the step closes.
                 if (hold_reference && near_density_floor(grid, x, y, z)) {
-                    cell.Te  = Te_ref;
-                    cell.eta = base_eta;
+                    cell.Te       = Te_ref;
+                    cell.eta      = base_eta;
                     requested_eta = base_eta;
                 }
 
                 if (cell.eta < eta_floor)
                     cell.eta = eta_floor;
                 if (reject_limit)
-                    maximum_requested_eta = std::max(maximum_requested_eta,
-                        std::min(std::max(requested_eta, eta_floor), base_eta * params.Spitzer_eta_ceil_mult));
+                    maximum_requested_eta =
+                        std::max(maximum_requested_eta,
+                                 std::min(std::max(requested_eta, eta_floor), base_eta * params.Spitzer_eta_ceil_mult));
                 if (cell.eta > eta_ceil)
                     cell.eta = eta_ceil;
             }
@@ -393,7 +389,7 @@ void apply_electron_thermodynamics(Grid& grid, Config::Parameters& params, Solve
     for (index_t x = 0; x < nx; ++x)
         for (index_t y = 0; y < ny; ++y)
             for (index_t z = 0; z < nz; ++z) {
-                const Cell& cell = grid(x, y, z);
+                const Cell& cell                 = grid(x, y, z);
                 ws.electron_energy[idx(x, y, z)] = 1.5 * k_B * cell.NP * cell.Te;
             }
 
@@ -403,9 +399,9 @@ void apply_electron_thermodynamics(Grid& grid, Config::Parameters& params, Solve
     // Массовый и тепловой потоки сохраняют прежние плотность и скорость.
     // div Vp нужен также в CFL, иначе расширение могло бы дать E_e<0.
     const auto pressure_velocity = [&](const Cell& right, const Cell& left, double velocity) {
-        if (velocity == 0 || !thermodynamic_pressure_enabled(params)) return velocity;
-        return velocity * (0.5 * right.NP + 0.5 * left.NP)
-                        / electron_pressure_face_density(right, left, params);
+        if (velocity == 0 || !thermodynamic_pressure_enabled(params))
+            return velocity;
+        return velocity * (0.5 * right.NP + 0.5 * left.NP) / electron_pressure_face_density(right, left, params);
     };
 
     // What the substeps have to hold below one is the factor the cell's own
@@ -441,27 +437,26 @@ void apply_electron_thermodynamics(Grid& grid, Config::Parameters& params, Solve
             for (index_t z = 1; z < nz - 1; ++z) {
                 if (near_density_floor(grid, x, y, z))
                     continue;
-                const CellStencil s {grid, x, y, z};
+                const CellStencil s{grid, x, y, z};
                 const Cell&       c = s.c();
                 // A face drains the cell when its velocity points out of it:
                 // the lower face of an axis when the velocity is negative, the
                 // upper face when it is positive. Each carries the mean density
                 // of the two cells it separates, which is the density the flux
                 // below is built from.
-                const double drain_ne =
-                    std::max(0.0, -c.UE.x) * 0.5 * (c.NP + s.xm().NP)
-                    + std::max(0.0, s.xp().UE.x) * 0.5 * (c.NP + s.xp().NP)
-                    + std::max(0.0, -c.UE.y) * 0.5 * (c.NP + s.ym().NP)
-                    + std::max(0.0, s.yp().UE.y) * 0.5 * (c.NP + s.yp().NP)
-                    + std::max(0.0, -c.UE.z) * 0.5 * (c.NP + s.zm().NP)
-                    + std::max(0.0, s.zp().UE.z) * 0.5 * (c.NP + s.zp().NP);
-                const double div_Ue = inv_h * (
-                    (pressure_velocity(s.xp(), c, s.xp().UE.x) - pressure_velocity(c, s.xm(), c.UE.x))
-                    + (pressure_velocity(s.yp(), c, s.yp().UE.y) - pressure_velocity(c, s.ym(), c.UE.y))
-                    + (pressure_velocity(s.zp(), c, s.zp().UE.z) - pressure_velocity(c, s.zm(), c.UE.z)));
-                const double drain  = inv_h * drain_ne / c.NP
-                                     + gamma_minus_1 * std::max(0.0, div_Ue);
-                max_courant = std::max(max_courant, params.tau * drain);
+                const double drain_ne = std::max(0.0, -c.UE.x) * 0.5 * (c.NP + s.xm().NP)
+                                        + std::max(0.0, s.xp().UE.x) * 0.5 * (c.NP + s.xp().NP)
+                                        + std::max(0.0, -c.UE.y) * 0.5 * (c.NP + s.ym().NP)
+                                        + std::max(0.0, s.yp().UE.y) * 0.5 * (c.NP + s.yp().NP)
+                                        + std::max(0.0, -c.UE.z) * 0.5 * (c.NP + s.zm().NP)
+                                        + std::max(0.0, s.zp().UE.z) * 0.5 * (c.NP + s.zp().NP);
+                const double div_Ue =
+                    inv_h
+                    * ((pressure_velocity(s.xp(), c, s.xp().UE.x) - pressure_velocity(c, s.xm(), c.UE.x))
+                       + (pressure_velocity(s.yp(), c, s.yp().UE.y) - pressure_velocity(c, s.ym(), c.UE.y))
+                       + (pressure_velocity(s.zp(), c, s.zp().UE.z) - pressure_velocity(c, s.zm(), c.UE.z)));
+                const double drain = inv_h * drain_ne / c.NP + gamma_minus_1 * std::max(0.0, div_Ue);
+                max_courant        = std::max(max_courant, params.tau * drain);
             }
     // 0.45 leaves the factor at 0.55 or above. The margin is no longer covering
     // a term that was left out of the measurement; it is there because Ue is
@@ -486,8 +481,8 @@ void apply_electron_thermodynamics(Grid& grid, Config::Parameters& params, Solve
 
     // Energy per cell is a density; the ledgers below are energies, so both are
     // multiplied by the cell volume before they join the run's totals.
-    const double cell_volume  = grid.cell_volume();
-    double       floor_input  = 0.0;
+    const double cell_volume = grid.cell_volume();
+    double       floor_input = 0.0;
 
     for (int substep = 0; substep < substeps; ++substep) {
         ws.electron_energy_next = ws.electron_energy;
@@ -496,7 +491,7 @@ void apply_electron_thermodynamics(Grid& grid, Config::Parameters& params, Solve
         for (index_t x = 1; x < nx - 1; ++x)
             for (index_t y = 1; y < ny - 1; ++y)
                 for (index_t z = 1; z < nz - 1; ++z) {
-                    const CellStencil s {grid, x, y, z};
+                    const CellStencil s{grid, x, y, z};
                     const Cell&       cell = s.c();
                     if (near_density_floor(grid, x, y, z))
                         continue;
@@ -505,18 +500,17 @@ void apply_electron_thermodynamics(Grid& grid, Config::Parameters& params, Solve
                         const Cell& donor = grid(i, j, k);
                         return ws.electron_energy[idx(i, j, k)] / donor.NP;
                     };
-                    auto face_flux = [&](double velocity,
-                                         index_t li, index_t lj, index_t lk,
-                                         index_t ri, index_t rj, index_t rk) {
-                        // A stationary face transports no energy. Do not form
-                        // e/n in an empty ghost donor before multiplying by zero.
-                        if (velocity == 0.0)
-                            return 0.0;
-                        const double ne_face = 0.5 * (grid(li, lj, lk).NP + grid(ri, rj, rk).NP);
-                        const double e_upwind = velocity >= 0.0 ? specific_energy(li, lj, lk)
-                                                                : specific_energy(ri, rj, rk);
-                        return ne_face * velocity * e_upwind;
-                    };
+                    auto face_flux =
+                        [&](double velocity, index_t li, index_t lj, index_t lk, index_t ri, index_t rj, index_t rk) {
+                            // A stationary face transports no energy. Do not form
+                            // e/n in an empty ghost donor before multiplying by zero.
+                            if (velocity == 0.0)
+                                return 0.0;
+                            const double ne_face = 0.5 * (grid(li, lj, lk).NP + grid(ri, rj, rk).NP);
+                            const double e_upwind =
+                                velocity >= 0.0 ? specific_energy(li, lj, lk) : specific_energy(ri, rj, rk);
+                            return ne_face * velocity * e_upwind;
+                        };
 
                     const double fx_left  = face_flux(cell.UE.x, x - 1, y, z, x, y, z);
                     const double fx_right = face_flux(s.xp().UE.x, x, y, z, x + 1, y, z);
@@ -524,21 +518,21 @@ void apply_electron_thermodynamics(Grid& grid, Config::Parameters& params, Solve
                     const double fy_right = face_flux(s.yp().UE.y, x, y, z, x, y + 1, z);
                     const double fz_left  = face_flux(cell.UE.z, x, y, z - 1, x, y, z);
                     const double fz_right = face_flux(s.zp().UE.z, x, y, z, x, y, z + 1);
-                    const double div_flux = inv_h * ((fx_right - fx_left) + (fy_right - fy_left)
-                                                     + (fz_right - fz_left));
-                    const double div_Ue = inv_h * (
-                        (pressure_velocity(s.xp(), cell, s.xp().UE.x) - pressure_velocity(cell, s.xm(), cell.UE.x))
-                        + (pressure_velocity(s.yp(), cell, s.yp().UE.y) - pressure_velocity(cell, s.ym(), cell.UE.y))
-                        + (pressure_velocity(s.zp(), cell, s.zp().UE.z) - pressure_velocity(cell, s.zm(), cell.UE.z)));
+                    const double div_flux = inv_h * ((fx_right - fx_left) + (fy_right - fy_left) + (fz_right - fz_left));
+                    const double div_Ue =
+                        inv_h
+                        * ((pressure_velocity(s.xp(), cell, s.xp().UE.x) - pressure_velocity(cell, s.xm(), cell.UE.x))
+                           + (pressure_velocity(s.yp(), cell, s.yp().UE.y) - pressure_velocity(cell, s.ym(), cell.UE.y))
+                           + (pressure_velocity(s.zp(), cell, s.zp().UE.z) - pressure_velocity(cell, s.zm(), cell.UE.z)));
 
-                    const size_t centre = idx(x, y, z);
-                    const double energy = ws.electron_energy[centre];
+                    const size_t centre        = idx(x, y, z);
+                    const double energy        = ws.electron_energy[centre];
                     const double pressure_work = -gamma_minus_1 * energy * div_Ue;
                     // Already an energy, so it stands outside the dt factor; the
                     // substeps only split it into equal shares.
-                    const double joule = has_heat ? heat[centre] * inv_substeps : 0.0;
+                    const double joule          = has_heat ? heat[centre] * inv_substeps : 0.0;
                     const double minimum_energy = 1.5 * k_B * cell.NP * min_Te;
-                    const double updated = energy + dt * (-div_flux + pressure_work) + joule;
+                    const double updated        = energy + dt * (-div_flux + pressure_work) + joule;
                     // The substep bound preserves non-negative energy for
                     // non-negative inputs; it does not preserve this positive
                     // temperature floor. Expansion may cross that floor while
@@ -566,8 +560,8 @@ void apply_electron_thermodynamics(Grid& grid, Config::Parameters& params, Solve
         for (index_t x = 0; x < nx; ++x)
             for (index_t y = 0; y < ny; ++y)
                 for (index_t z = 0; z < nz; ++z) {
-                    const bool visited = x > 0 && x < nx - 1 && y > 0 && y < ny - 1 && z > 0
-                                         && z < nz - 1 && !near_density_floor(grid, x, y, z);
+                    const bool visited = x > 0 && x < nx - 1 && y > 0 && y < ny - 1 && z > 0 && z < nz - 1
+                                         && !near_density_floor(grid, x, y, z);
                     if (!visited)
                         dropped += heat[idx(x, y, z)];
                 }
@@ -593,41 +587,39 @@ void apply_electron_thermodynamics(Grid& grid, Config::Parameters& params, Solve
             }
 }
 
-void sync_electron_energy_after_conduction(const Grid& grid, const Config::Parameters& params,
-                                           SolverWorkspace& ws)
+void sync_electron_energy_after_conduction(const Grid& grid, const Config::Parameters& params, SolverWorkspace& ws)
 {
     if (!params.electron_energy_evolves())
         return;
     constexpr double k_B = Constants::k_B();
-    const index_t nx = grid.size_x(), ny = grid.size_y(), nz = grid.size_z();
+    const index_t    nx = grid.size_x(), ny = grid.size_y(), nz = grid.size_z();
     ws.electron_energy.resize(static_cast<size_t>(nx) * ny * nz);
 #pragma omp parallel for collapse(3)
     for (index_t x = 0; x < nx; ++x)
         for (index_t y = 0; y < ny; ++y)
             for (index_t z = 0; z < nz; ++z) {
-                const Cell& cell = grid(x, y, z);
-                const size_t i = (static_cast<size_t>(x) * ny + y) * nz + z;
+                const Cell&  cell     = grid(x, y, z);
+                const size_t i        = (static_cast<size_t>(x) * ny + y) * nz + z;
                 ws.electron_energy[i] = 1.5 * k_B * cell.NP * cell.Te;
             }
 }
 
-void finalize_electron_temperature_after_density_update(Grid& grid, const Config::Parameters& params,
-                                                        SolverWorkspace& ws)
+void finalize_electron_temperature_after_density_update(Grid& grid, const Config::Parameters& params, SolverWorkspace& ws)
 {
     if (!params.electron_energy_evolves())
         return;
     constexpr double k_B    = Constants::k_B();
     constexpr double min_Te = min_electron_temperature;
-    const index_t nx = grid.size_x(), ny = grid.size_y(), nz = grid.size_z();
-    const size_t count = static_cast<size_t>(nx) * ny * nz;
+    const index_t    nx = grid.size_x(), ny = grid.size_y(), nz = grid.size_z();
+    const size_t     count = static_cast<size_t>(nx) * ny * nz;
     if (ws.electron_energy.size() != count)
         return;
 #pragma omp parallel for collapse(3)
     for (index_t x = 0; x < nx; ++x)
         for (index_t y = 0; y < ny; ++y)
             for (index_t z = 0; z < nz; ++z) {
-                Cell& cell = grid(x, y, z);
-                const size_t i = (static_cast<size_t>(x) * ny + y) * nz + z;
+                Cell&        cell = grid(x, y, z);
+                const size_t i    = (static_cast<size_t>(x) * ny + y) * nz + z;
                 // The cells update_Spitzer_coefficients holds at the reference
                 // temperature, held here too: at the density floor, or sharing a
                 // face with a cell that is. Recognising only a cell's own floor
@@ -637,7 +629,7 @@ void finalize_electron_temperature_after_density_update(Grid& grid, const Config
                 // match, so the hold costs the same here as it does for a floored
                 // cell and the next step starts consistent.
                 if (params.hold_rarefied_temperature() && near_density_floor(grid, x, y, z)) {
-                    cell.Te = params.Spitzer_Te_ref;
+                    cell.Te               = params.Spitzer_Te_ref;
                     ws.electron_energy[i] = 1.5 * k_B * cell.NP * cell.Te;
                 } else if (cell.NP > 0.0) {
                     // The cell's own density, not max(NP, dens_cutoff). What

@@ -9,14 +9,14 @@ changes are not merged — they are ported path by path and verified by tree has
 | | |
 |---|---|
 | Upstream | `https://github.com/dozzes/open-pic-2.git` |
-| Synced to | `open-pic-2` `main` `c88637a1` (2026-12-14): the option `ohm_pair_axial_isotropy` and the gather loop that skips zero-weight planes |
+| Synced to | `open-pic-2` `main` `71023f39` (2026-12-14): the `src/core` readability cleanup, verified bit-exact upstream (12 of 12 variants of `tools/refactor_bitexact/deck.lua`, 40 steps) |
 | `src/` | byte-identical to upstream; the GCC 15 fixes are now upstream, so no patch step |
 | `tests/openpic_tests.cpp`, `tests/fixtures/` | byte-identical to upstream; upstream's research test targets are not carried |
 | `sim/lib/groups/*.lua`, flat `sim/lib/*.lua` | byte-identical to upstream |
 | `sim/tasks/04_VERIFICATION/` | byte-identical to upstream |
 | `sim/tasks/MPI_Tests/*/main.lua` | upstream case body under this repository's header comment |
 
-The 2026-12-14 pass applied `git diff c887cc95 c88637a1` for `src`, `tests/openpic_tests.cpp` and three `sim/lib/groups/*.lua` files; `src/` tree hash `d8391ffc` matches upstream. The baseline before it was `c887cc95` (2026-12-11); before that `46ecb1f` (2026-08-12). The 2026-12 pass took the
+The second 2026-12-14 pass applied `git diff c88637a1 71023f39 -- src` (40 files, no file added or removed); `src/` tree hash `4859c391` matches upstream. The first 2026-12-14 pass applied `git diff c887cc95 c88637a1` for `src`, `tests/openpic_tests.cpp` and three `sim/lib/groups/*.lua` files; `src/` tree hash `d8391ffc` matches upstream. The baseline before it was `c887cc95` (2026-12-11); before that `46ecb1f` (2026-08-12). The 2026-12 pass took the
 whole upstream tree of the paths above rather than individual commits: the
 groups schema, the resistive and thermal closures, the paired Ohm operators,
 checkpoint/resume, the split of `sim_loop.cpp` into stage modules, and the new

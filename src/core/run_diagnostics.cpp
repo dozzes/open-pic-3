@@ -71,7 +71,7 @@ MarginReport worst_whistler_margin(const Grid& grid)
     // A report is 104 bytes, so neighbouring threads would share a line, and
     // the held count is bumped per cell.
     std::vector<PerThread<MarginReport>> by_thread(static_cast<size_t>(omp_get_max_threads()));
-    const Config::Parameters& params = Config::parameters();
+    const Config::Parameters&            params = Config::parameters();
 
     const index_t nx = grid.size_x() - 1;
     const index_t ny = grid.size_y() - 1;

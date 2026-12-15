@@ -33,6 +33,7 @@ void log_error(const char* msg)
     std::ofstream(file_name, std::ios_base::app) << msg << std::endl;
 }
 
+// The current time in units of T_scale, or 0 when the case sets no scale.
 double normalized_time()
 {
     const double T_scale = Config::parameters().T_scale;
@@ -70,6 +71,7 @@ void write_group_kinetic_energy(const std::vector<double>& ni_v2_by_group)
     fclose(f);
 }
 
+// Names of the removal reasons in the log, in RemovalReason order.
 const char* const removal_reason_names[RemovalReasonCount] = {
     "x_lo", "x_hi", "y_lo", "y_hi", "z_lo", "z_hi", "absorbed", "cfl", "rejected"};
 
@@ -155,9 +157,9 @@ class ParticleBudgetProbe
         require_finite(work, "particle electric work");
         ledger_.before_push += kinetic_before_;
         ledger_.after_push += kinetic_after_;
-        const double physical_work = physical_field
-            ? charge_ * Constants::e() * particle.ni * Config::tau()
-              * (*physical_field * (0.5 * (velocity_before_ + particle.v))) : work;
+        const double physical_work = physical_field ? charge_ * Constants::e() * particle.ni * Config::tau()
+                                                          * (*physical_field * (0.5 * (velocity_before_ + particle.v)))
+                                                    : work;
         require_finite(physical_work, "particle physical electric work");
         ledger_.electric_work += physical_work;
         ledger_.reaction_work += work - physical_work;
@@ -213,7 +215,7 @@ void move_particles_half_time(std::vector<DensityGrid>&           density_grids,
                               Particles&                          particles,
                               const std::string&                  group_name,
                               const std::vector<ValidatorAnswer>* validator_answers,
-                              const std::vector<DblVector>* physical_electric_field)
+                              const std::vector<DblVector>*       physical_electric_field)
 {
     print_tm("move_particles_half_time: ", group_name);
     if (physical_electric_field && physical_electric_field->size() != grid.raw_size())
@@ -305,18 +307,28 @@ void move_particles_half_time(std::vector<DensityGrid>&           density_grids,
                                           ? is_particle_can_move_standard(particles, p, grid, &removals, answer)
                                           : is_particle_can_move(particles, p, grid, &removals, answer);
                 if (can_move) {
+                    // The energy ledger splits the push work into the part done
+                    // by the physical E and the reaction part. The physical E
+                    // is a flat snapshot, so FieldView gives it the grid
+                    // interface gather_face reads through, and the particle
+                    // sees it with exactly the weights of its own push.
                     DblVector physical_field;
                     if (budget && physical_electric_field) {
-                        struct FieldView {
-                            struct NodeType { DblVector value; };
-                            const Grid& grid;
+                        struct FieldView
+                        {
+                            struct NodeType
+                            {
+                                DblVector value;
+                            };
+                            const Grid&                   grid;
                             const std::vector<DblVector>& field;
-                            double step() const { return grid.step(); }
-                            index_t size_x() const { return grid.size_x(); }
-                            index_t size_y() const { return grid.size_y(); }
-                            index_t size_z() const { return grid.size_z(); }
-                            NodeType operator()(index_t i, index_t j, index_t k) const {
-                                return {field[(static_cast<size_t>(i)*size_y()+j)*size_z()+k]};
+                            double                        step() const { return grid.step(); }
+                            index_t                       size_x() const { return grid.size_x(); }
+                            index_t                       size_y() const { return grid.size_y(); }
+                            index_t                       size_z() const { return grid.size_z(); }
+                            NodeType                      operator()(index_t i, index_t j, index_t k) const
+                            {
+                                return {field[(static_cast<size_t>(i) * size_y() + j) * size_z() + k]};
                             }
                         } view{grid, *physical_electric_field};
                         gather_face(view, particle.r, &FieldView::NodeType::value, physical_field);
@@ -406,6 +418,9 @@ void deposit_trial_moments(std::vector<DensityGrid>&     density_grids,
                            const Particles&              particles,
                            std::vector<ValidatorAnswer>& validator_answers)
 {
+    // Pushes a copy of every live particle and deposits where the copy would
+    // land, leaving the particles themselves untouched. The answers of the
+    // validator are kept, so the real move pass asks it once per particle.
     print_tm("deposit_trial_moments");
 
     const index_t particles_num = static_cast<index_t>(particles.size());
@@ -437,8 +452,7 @@ void deposit_trial_moments(std::vector<DensityGrid>&     density_grids,
             const DblVector dr = tau_2 * trial.v;
             if (is_step_within_limit(dr) && particle_would_scatter(grid, trial.r + dr))
                 scatter_particle(trial, density_grids[omp_get_thread_num()], dr);
-        } catch (...) {
-        }
+        } catch (...) {}
     }
 }
 
@@ -451,7 +465,8 @@ void move_particles_full_time(const Grid& grid, Particles& particles, const std:
     const int    group_id      = ParticleGroups::get_id_by_name(group_name);
     const bool   move_all      = (group_name == ParticleGroups::all_particles_name);
 
-    // Particles an earlier push removed are already inactive.
+    // The second half-step drift with the new velocity. Particles an earlier
+    // push removed are already inactive.
 #pragma omp parallel for schedule(static)
     for (index_t p = 0; p < particles_num; ++p)
         if ((move_all || group_id == particles[p].group_id) && !particles.is_inactive(p))

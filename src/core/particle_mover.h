@@ -21,8 +21,8 @@ void move_particles_half_time(std::vector<DensityGrid>&           density_grids,
                               const Grid&                         grid,
                               Particles&                          particles,
                               const std::string&                  group_name,
-                              const std::vector<ValidatorAnswer>* validator_answers = nullptr,
-                              const std::vector<DblVector>* physical_electric_field = nullptr);
+                              const std::vector<ValidatorAnswer>* validator_answers       = nullptr,
+                              const std::vector<DblVector>*       physical_electric_field = nullptr);
 
 // The same push and deposit on copies of all live particles, which are then
 // thrown away: the deposit the field the particles are pushed with is built

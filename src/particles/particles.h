@@ -44,6 +44,12 @@ struct alignas(64) Particle
     int group_id;
 };
 
+// One particle per cache line: the mover threads write particles side by
+// side, and a particle split across two lines would be touched by two threads.
+// alignas(64) rounds any growth up to 128 bytes, doubling the memory silently,
+// so a new field must be a deliberate decision.
+static_assert(sizeof(Particle) == 64, "Particle must fill exactly one 64-byte cache line");
+
 
 std::ostream& operator<<(std::ostream& out, const Particle& p);
 
@@ -54,8 +60,10 @@ class Particles
   public:
     Particles();
 
-    // size()       — particles held by this rank (after partition).
-    // total_size() — total across all ranks, as recorded by the Lua script.
+    // size()       — slots on this rank, the index range of operator[]; it
+    //                includes inactive slots, see inactive_count().
+    // total_size() — particles of the whole case, across all ranks, as
+    //                recorded by the Lua script.
     index_t size() const;
     index_t total_size() const;
     void    resize(index_t new_size);

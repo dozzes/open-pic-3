@@ -30,11 +30,7 @@ void apply_hyper_resistivity(Grid& grid, Config::Parameters& params, SolverWorks
 //   keep_smoothed  -- for a field that has no such faces. B inside a body is a
 //                     real field, held rather than absent, and the copy is only
 //                     ever differentiated to give the current of Ampere's law.
-enum class HeldFaces
-{
-    restore_zeros,
-    keep_smoothed
-};
+enum class HeldFaces { restore_zeros, keep_smoothed };
 
 // Fills `out` with the copy of one vector field of the grid (`field` is
 // &Cell::E or &Cell::B) that the curl stencils differentiate in place of the
@@ -42,7 +38,7 @@ enum class HeldFaces
 // so, a verbatim copy when it does not. See the implementation for what the
 // smoothing does and why it is done to the field rather than to the field
 // solver's differences.
-void build_curl_source(const Grid&               grid,
+void build_curl_source(const Grid& grid,
                        DblVector Cell::*         field,
                        const Config::Parameters& params,
                        HeldFaces                 held,
@@ -101,9 +97,10 @@ template <class GridT> void filter_sources(GridT& grid)
         for (index_t j = 0; j < ny; ++j) {
             for (index_t k = 0; k < nz; ++k) {
                 for (index_t i = 1; i < nx - 1; ++i) {
-                    buffer_UP[i]   = (grid(i - 1, j, k).UP + grid(i, j, k).UP * 2.0 + grid(i + 1, j, k).UP) * 0.25;
-                    buffer_UPNP[i] = (grid(i - 1, j, k).UP_NP + grid(i, j, k).UP_NP * 2.0 + grid(i + 1, j, k).UP_NP) * 0.25;
-                    buffer_NP[i]   = (grid(i - 1, j, k).NP + grid(i, j, k).NP * 2.0 + grid(i + 1, j, k).NP) * 0.25;
+                    buffer_UP[i] = (grid(i - 1, j, k).UP + grid(i, j, k).UP * 2.0 + grid(i + 1, j, k).UP) * 0.25;
+                    buffer_UPNP[i] =
+                        (grid(i - 1, j, k).UP_NP + grid(i, j, k).UP_NP * 2.0 + grid(i + 1, j, k).UP_NP) * 0.25;
+                    buffer_NP[i] = (grid(i - 1, j, k).NP + grid(i, j, k).NP * 2.0 + grid(i + 1, j, k).NP) * 0.25;
                 }
                 for (index_t i = 1; i < nx - 1; ++i) {
                     grid(i, j, k).UP    = buffer_UP[i];
@@ -118,9 +115,10 @@ template <class GridT> void filter_sources(GridT& grid)
         for (index_t i = 0; i < nx; ++i) {
             for (index_t k = 0; k < nz; ++k) {
                 for (index_t j = 1; j < ny - 1; ++j) {
-                    buffer_UP[j]   = (grid(i, j - 1, k).UP + grid(i, j, k).UP * 2.0 + grid(i, j + 1, k).UP) * 0.25;
-                    buffer_UPNP[j] = (grid(i, j - 1, k).UP_NP + grid(i, j, k).UP_NP * 2.0 + grid(i, j + 1, k).UP_NP) * 0.25;
-                    buffer_NP[j]   = (grid(i, j - 1, k).NP + grid(i, j, k).NP * 2.0 + grid(i, j + 1, k).NP) * 0.25;
+                    buffer_UP[j] = (grid(i, j - 1, k).UP + grid(i, j, k).UP * 2.0 + grid(i, j + 1, k).UP) * 0.25;
+                    buffer_UPNP[j] =
+                        (grid(i, j - 1, k).UP_NP + grid(i, j, k).UP_NP * 2.0 + grid(i, j + 1, k).UP_NP) * 0.25;
+                    buffer_NP[j] = (grid(i, j - 1, k).NP + grid(i, j, k).NP * 2.0 + grid(i, j + 1, k).NP) * 0.25;
                 }
                 for (index_t j = 1; j < ny - 1; ++j) {
                     grid(i, j, k).UP    = buffer_UP[j];
@@ -135,9 +133,10 @@ template <class GridT> void filter_sources(GridT& grid)
         for (index_t i = 0; i < nx; ++i) {
             for (index_t j = 0; j < ny; ++j) {
                 for (index_t k = 1; k < nz - 1; ++k) {
-                    buffer_UP[k]   = (grid(i, j, k - 1).UP + grid(i, j, k).UP * 2.0 + grid(i, j, k + 1).UP) * 0.25;
-                    buffer_UPNP[k] = (grid(i, j, k - 1).UP_NP + grid(i, j, k).UP_NP * 2.0 + grid(i, j, k + 1).UP_NP) * 0.25;
-                    buffer_NP[k]   = (grid(i, j, k - 1).NP + grid(i, j, k).NP * 2.0 + grid(i, j, k + 1).NP) * 0.25;
+                    buffer_UP[k] = (grid(i, j, k - 1).UP + grid(i, j, k).UP * 2.0 + grid(i, j, k + 1).UP) * 0.25;
+                    buffer_UPNP[k] =
+                        (grid(i, j, k - 1).UP_NP + grid(i, j, k).UP_NP * 2.0 + grid(i, j, k + 1).UP_NP) * 0.25;
+                    buffer_NP[k] = (grid(i, j, k - 1).NP + grid(i, j, k).NP * 2.0 + grid(i, j, k + 1).NP) * 0.25;
                 }
                 for (index_t k = 1; k < nz - 1; ++k) {
                     grid(i, j, k).UP    = buffer_UP[k];

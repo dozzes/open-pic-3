@@ -30,8 +30,7 @@ namespace PIC {
 // A session configured through io/checkpoint.h may end early, after writing a
 // checkpoint, or start where an earlier session ended; the outcome says which
 // of the two ends the run reached.
-enum class SimulationOutcome
-{
+enum class SimulationOutcome {
     Completed,   // every step made
     Checkpointed // stopped on request, the state written to checkpoint.opic
 };

@@ -50,7 +50,7 @@ namespace PIC {
 // spreads across anything else, and there it is spreading a field the equations
 // were not solved for. What that costs, and what `held` does about it, is in
 // the comment on HeldFaces in filters.h.
-void build_curl_source(const Grid&               grid,
+void build_curl_source(const Grid& grid,
                        DblVector Cell::*         field,
                        const Config::Parameters& params,
                        HeldFaces                 held,
@@ -61,7 +61,9 @@ void build_curl_source(const Grid&               grid,
     const index_t nz = grid.size_z();
 
     out.resize((size_t)nx * ny * nz);
-    const auto idx = [ny, nz](index_t x, index_t y, index_t z) -> size_t { return ((size_t)x * ny + y) * nz + z; };
+    const auto idx = [ny, nz](index_t x, index_t y, index_t z) -> size_t {
+        return ((size_t)x * ny + y) * nz + z;
+    };
 
 #pragma omp parallel for collapse(3)
     for (index_t i = 0; i < nx; ++i)
@@ -116,47 +118,47 @@ void build_curl_source(const Grid&               grid,
         for (int sweep = 0; sweep < sweeps_per_pass; ++sweep) {
             const double ws = (sweep == 0) ? w : -w;
 #pragma omp parallel
-        {
-            // One line of results at a time, so each pass reads only values it
-            // has not yet overwritten -- the same in-place trick, and the same
-            // separable three-phase structure, as filter_sources. Threads own
-            // disjoint lines, so nothing crosses between them.
-            std::vector<DblVector> line(std::max({nx, ny, nz}));
+            {
+                // One line of results at a time, so each pass reads only values it
+                // has not yet overwritten -- the same in-place trick, and the same
+                // separable three-phase structure, as filter_sources. Threads own
+                // disjoint lines, so nothing crosses between them.
+                std::vector<DblVector> line(std::max({nx, ny, nz}));
 
             // --- PHASE 1: along X ---
 #pragma omp for
-            for (index_t j = 0; j < ny; ++j)
-                for (index_t k = 0; k < nz; ++k) {
-                    for (index_t i = 1; i < nx - 1; ++i)
-                        line[i] = out[idx(i, j, k)]
-                                  + (out[idx(i - 1, j, k)] - out[idx(i, j, k)] * 2.0 + out[idx(i + 1, j, k)]) * ws;
-                    for (index_t i = 1; i < nx - 1; ++i)
-                        out[idx(i, j, k)] = line[i];
-                }
+                for (index_t j = 0; j < ny; ++j)
+                    for (index_t k = 0; k < nz; ++k) {
+                        for (index_t i = 1; i < nx - 1; ++i)
+                            line[i] = out[idx(i, j, k)]
+                                      + (out[idx(i - 1, j, k)] - out[idx(i, j, k)] * 2.0 + out[idx(i + 1, j, k)]) * ws;
+                        for (index_t i = 1; i < nx - 1; ++i)
+                            out[idx(i, j, k)] = line[i];
+                    }
 
             // --- PHASE 2: along Y ---
 #pragma omp for
-            for (index_t i = 0; i < nx; ++i)
-                for (index_t k = 0; k < nz; ++k) {
-                    for (index_t j = 1; j < ny - 1; ++j)
-                        line[j] = out[idx(i, j, k)]
-                                  + (out[idx(i, j - 1, k)] - out[idx(i, j, k)] * 2.0 + out[idx(i, j + 1, k)]) * ws;
-                    for (index_t j = 1; j < ny - 1; ++j)
-                        out[idx(i, j, k)] = line[j];
-                }
+                for (index_t i = 0; i < nx; ++i)
+                    for (index_t k = 0; k < nz; ++k) {
+                        for (index_t j = 1; j < ny - 1; ++j)
+                            line[j] = out[idx(i, j, k)]
+                                      + (out[idx(i, j - 1, k)] - out[idx(i, j, k)] * 2.0 + out[idx(i, j + 1, k)]) * ws;
+                        for (index_t j = 1; j < ny - 1; ++j)
+                            out[idx(i, j, k)] = line[j];
+                    }
 
             // --- PHASE 3: along Z ---
 #pragma omp for
-            for (index_t i = 0; i < nx; ++i)
-                for (index_t j = 0; j < ny; ++j) {
-                    for (index_t k = 1; k < nz - 1; ++k)
-                        line[k] = out[idx(i, j, k)]
-                                  + (out[idx(i, j, k - 1)] - out[idx(i, j, k)] * 2.0 + out[idx(i, j, k + 1)]) * ws;
-                    for (index_t k = 1; k < nz - 1; ++k)
-                        out[idx(i, j, k)] = line[k];
-                }
+                for (index_t i = 0; i < nx; ++i)
+                    for (index_t j = 0; j < ny; ++j) {
+                        for (index_t k = 1; k < nz - 1; ++k)
+                            line[k] = out[idx(i, j, k)]
+                                      + (out[idx(i, j, k - 1)] - out[idx(i, j, k)] * 2.0 + out[idx(i, j, k + 1)]) * ws;
+                        for (index_t k = 1; k < nz - 1; ++k)
+                            out[idx(i, j, k)] = line[k];
+                    }
+            }
         }
-    }
 
     if (held == HeldFaces::keep_smoothed)
         return;
@@ -248,7 +250,9 @@ void apply_hyper_resistivity(Grid& grid, Config::Parameters& params, SolverWorks
     std::vector<DblVector>& E4      = ws.hyper_efield;
     current.resize((size_t)nx * ny * nz);
     E4.resize((size_t)nx * ny * nz);
-    const auto idx = [ny, nz](index_t x, index_t y, index_t z) -> size_t { return ((size_t)x * ny + y) * nz + z; };
+    const auto idx = [ny, nz](index_t x, index_t y, index_t z) -> size_t {
+        return ((size_t)x * ny + y) * nz + z;
+    };
 
     // Ampere's law on the faces, j = (c/4pi)*curl(B), with the same forward
     // difference calc_electrons_velocity and Ohm's law take.
@@ -276,17 +280,16 @@ void apply_hyper_resistivity(Grid& grid, Config::Parameters& params, SolverWorks
             for (index_t kz = 1; kz < nz - 2; ++kz) {
                 const size_t     centre = idx(kx, ky, kz);
                 const DblVector& jc     = current[centre];
-                const DblVector  lap =
-                    (current[idx(kx + 1, ky, kz)] + current[idx(kx - 1, ky, kz)] + current[idx(kx, ky + 1, kz)]
-                     + current[idx(kx, ky - 1, kz)] + current[idx(kx, ky, kz + 1)] + current[idx(kx, ky, kz - 1)]
-                     - 6.0 * jc)
-                    * inv_h2;
+                const DblVector  lap    = (current[idx(kx + 1, ky, kz)] + current[idx(kx - 1, ky, kz)]
+                                           + current[idx(kx, ky + 1, kz)] + current[idx(kx, ky - 1, kz)]
+                                           + current[idx(kx, ky, kz + 1)] + current[idx(kx, ky, kz - 1)] - 6.0 * jc)
+                                          * inv_h2;
 
                 const Cell& cell = grid(kx, ky, kz);
                 DblVector&  E    = E4[centre];
-                E.x = face_has_plasma(cell, grid(kx - 1, ky, kz), params) ? -eta4 * lap.x : 0.0;
-                E.y = face_has_plasma(cell, grid(kx, ky - 1, kz), params) ? -eta4 * lap.y : 0.0;
-                E.z = face_has_plasma(cell, grid(kx, ky, kz - 1), params) ? -eta4 * lap.z : 0.0;
+                E.x              = face_has_plasma(cell, grid(kx - 1, ky, kz), params) ? -eta4 * lap.x : 0.0;
+                E.y              = face_has_plasma(cell, grid(kx, ky - 1, kz), params) ? -eta4 * lap.y : 0.0;
+                E.z              = face_has_plasma(cell, grid(kx, ky, kz - 1), params) ? -eta4 * lap.z : 0.0;
             }
 
     // The wall condition, given to the auxiliary field exactly as it is given
@@ -307,7 +310,7 @@ void apply_hyper_resistivity(Grid& grid, Config::Parameters& params, SolverWorks
                 const DblVector& Eym = E4[idx(kx, ky - 1, kz)];
                 const DblVector& Ezm = E4[idx(kx, ky, kz - 1)];
 
-                DblVector& B = grid(kx, ky, kz).B;
+                DblVector&      B      = grid(kx, ky, kz).B;
                 const DblVector before = B;
                 B.x -= ctau_h * ((E.z - Eym.z) - (E.y - Ezm.y)); // Bx at Edge X
                 B.y -= ctau_h * ((E.x - Ezm.x) - (E.z - Exm.z)); // By at Edge Y
@@ -317,12 +320,11 @@ void apply_hyper_resistivity(Grid& grid, Config::Parameters& params, SolverWorks
                 // avoids subtracting two large background-energy reservoirs,
                 // and includes the finite-update quadratic term as well as
                 // 2*B*dB. All other grid nodes are unchanged by this call.
-                magnetic_square_change += (B.x - before.x) * (B.x + before.x)
-                                          + (B.y - before.y) * (B.y + before.y)
+                magnetic_square_change += (B.x - before.x) * (B.x + before.x) + (B.y - before.y) * (B.y + before.y)
                                           + (B.z - before.z) * (B.z + before.z);
             }
-    params.hyper_magnetic_energy_change += magnetic_square_change * params.h * params.h * params.h
-                                          / (8.0 * Constants::pi());
+    params.hyper_magnetic_energy_change +=
+        magnetic_square_change * params.h * params.h * params.h / (8.0 * Constants::pi());
 }
 
 } // namespace PIC

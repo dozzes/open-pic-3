@@ -16,18 +16,14 @@ namespace PIC {
 // One deposit buffer per thread of the grid's size, each allocated and first
 // touched by the thread that fills it.
 std::vector<DensityGrid> make_thread_density_grids(const Grid& grid);
-void reset_thread_density_grids(std::vector<DensityGrid>& grids);
-void collect_to_main_grid(Grid& target, const std::vector<DensityGrid>& thread_grids);
+void                     reset_thread_density_grids(std::vector<DensityGrid>& grids);
+void                     collect_to_main_grid(Grid& target, const std::vector<DensityGrid>& thread_grids);
 
 // How the density floor reports the cells it raises: one log line each, or a
 // single count for the whole grid. The count is for the moments the push field
 // is built from (sim_loop.cpp, step 6), which are floored on every step besides
 // the deposit itself.
-enum class FloorLog
-{
-    PerCell,
-    Count
-};
+enum class FloorLog { PerCell, Count };
 
 // Raw deposits -> UP, NP in physical units, boundary conditions, density floor.
 // Keeps the raw face momentum in the workspace when adjoint Ohm or the energy

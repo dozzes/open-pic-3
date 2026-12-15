@@ -162,11 +162,10 @@ class HeatSolver
                     // against the floor, is the only test that answers: the
                     // floor is assigned, so a floored cell compares equal to it,
                     // not below it, and heat used to diffuse into vacuum anyway.
-                    const bool no_flux = hold_near_floor
-                                             ? near_density_floor(grid, (index_t)ix, (index_t)iy, (index_t)iz)
-                                             : c.floored();
-                    const size_t idx = (ix * ny + iy) * nz + iz;
-                    chi_snap[idx] = no_flux ? 0.0 : c.NP;
+                    const bool no_flux =
+                        hold_near_floor ? near_density_floor(grid, (index_t)ix, (index_t)iy, (index_t)iz) : c.floored();
+                    const size_t idx   = (ix * ny + iy) * nz + iz;
+                    chi_snap[idx]      = no_flux ? 0.0 : c.NP;
                     capacity_snap[idx] = std::max(c.NP, dens_cutoff);
                 }
             }
@@ -188,12 +187,12 @@ class HeatSolver
     }
 
   private:
-    static void solve_sweep(Grid& grid,
+    static void solve_sweep(Grid&                      grid,
                             const std::vector<double>& chi_snap,
                             const std::vector<double>& capacity_snap,
-                            double coeff,
-                            int dir,
-                            bool flip)
+                            double                     coeff,
+                            int                        dir,
+                            bool                       flip)
     {
         const int nx = (int)grid.size_x();
         const int ny = (int)grid.size_y();
@@ -237,10 +236,10 @@ class HeatSolver
                             iz = k;
                         }
 
-                        T_old[k] = grid(ix, iy, iz).Te;
+                        T_old[k]         = grid(ix, iy, iz).Te;
                         const size_t idx = (ix * ny + iy) * nz + iz;
-                        chi_l[k] = chi_snap[idx];
-                        capacity_l[k] = capacity_snap[idx];
+                        chi_l[k]         = chi_snap[idx];
+                        capacity_l[k]    = capacity_snap[idx];
                     }
 
                     if (flip) {

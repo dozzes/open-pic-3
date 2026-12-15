@@ -93,62 +93,74 @@ FlatField flat_field(const Grid& grid, const std::vector<DblVector>& data)
 // The new compatible curl is defined on the all-live periodic interior tile.
 // Refuse a held mask before publishing either UE, E or B: projecting a curl
 // and subsequently dropping held magnetic components would destroy div(C)=0.
-void require_compatible_grid(const Grid& grid,const Config::Parameters& params)
+void require_compatible_grid(const Grid& grid, const Config::Parameters& params)
 {
     validate_ohm_edge_adjoint_parameters(params);
-    if (grid.size_x()<3 || grid.size_y()<3 || grid.size_z()<3
-        || grid.step()!=params.h || !(params.h>0) || !std::isfinite(params.h))
+    if (grid.size_x() < 3 || grid.size_y() < 3 || grid.size_z() < 3 || grid.step() != params.h || !(params.h > 0)
+        || !std::isfinite(params.h))
         throw std::invalid_argument("compatible Hall curl requires an interior tile and matching positive h");
-    for (index_t n=0;n<grid.raw_size();++n) {
-        const auto& cell=grid.raw_get_unchecked(n);
-        if (field_is_held(cell,params) || !(cell.NP>0) || !std::isfinite(cell.NP)
-            || !is_finite(cell.B) || cell.eta!=0.0)
-            throw std::invalid_argument("compatible Hall curl requires all-live positive-density finite data and cell eta=0");
+    for (index_t n = 0; n < grid.raw_size(); ++n) {
+        const auto& cell = grid.raw_get_unchecked(n);
+        if (field_is_held(cell, params) || !(cell.NP > 0) || !std::isfinite(cell.NP) || !is_finite(cell.B)
+            || cell.eta != 0.0)
+            throw std::invalid_argument(
+                "compatible Hall curl requires all-live positive-density finite data and cell eta=0");
     }
 }
 
-std::vector<DblVector> compatible_grid_curl(const Grid& grid,const Config::Parameters& params,
-                                           DblVector Cell::*member,bool adjoint)
+std::vector<DblVector> compatible_grid_curl(const Grid&               grid,
+                                            const Config::Parameters& params,
+                                            DblVector Cell::* member,
+                                            bool              adjoint)
 {
-    require_compatible_grid(grid,params);
-    std::vector<DblVector> input(grid.raw_size()),output;
-    for (index_t n=0;n<grid.raw_size();++n) input[n]=grid.raw_get_unchecked(n).*member;
-    double scale=0;
-    for (index_t i=1;i<grid.size_x()-1;++i) for (index_t j=1;j<grid.size_y()-1;++j)
-        for (index_t k=1;k<grid.size_z()-1;++k) for (int a=0;a<3;++a)
-            scale=std::max(scale,std::abs((grid(i,j,k).*member)[a]));
-    const double tolerance=64*std::numeric_limits<double>::epsilon()*scale;
+    require_compatible_grid(grid, params);
+    std::vector<DblVector> input(grid.raw_size()), output;
+    for (index_t n = 0; n < grid.raw_size(); ++n)
+        input[n] = grid.raw_get_unchecked(n).*member;
+    double scale = 0;
+    for (index_t i = 1; i < grid.size_x() - 1; ++i)
+        for (index_t j = 1; j < grid.size_y() - 1; ++j)
+            for (index_t k = 1; k < grid.size_z() - 1; ++k)
+                for (int a = 0; a < 3; ++a)
+                    scale = std::max(scale, std::abs((grid(i, j, k).*member)[a]));
+    const double tolerance = 64 * std::numeric_limits<double>::epsilon() * scale;
     // Check the actual input boundary, not just the periodic-axis declaration.
     // Field callbacks must synchronize the same independent tile before each
     // curl. Absorbing/held callbacks cannot silently enter this experiment.
-    for (index_t i=0;i<grid.size_x();++i) for (index_t j=0;j<grid.size_y();++j)
-        for (index_t k=0;k<grid.size_z();++k) {
-            if (i>0 && j>0 && k>0 && i+1<grid.size_x() && j+1<grid.size_y() && k+1<grid.size_z()) continue;
-            const auto wrap=[](index_t x,index_t n) { return x==0?n-2:x==n-1?1:x; };
-            const auto& actual=grid(i,j,k).*member;
-            const auto& expected=grid(wrap(i,grid.size_x()),wrap(j,grid.size_y()),wrap(k,grid.size_z())).*member;
-            if (!is_finite(actual) || std::abs(actual.x-expected.x)>tolerance
-                || std::abs(actual.y-expected.y)>tolerance || std::abs(actual.z-expected.z)>tolerance)
-                throw std::invalid_argument("compatible Hall curl requires synchronized periodic B/E ghosts; boundary data disagree with the N-2 tile");
-        }
-    apply_compatible_hall_curl(input,output,{grid.size_x(),grid.size_y(),grid.size_z()},adjoint);
+    for (index_t i = 0; i < grid.size_x(); ++i)
+        for (index_t j = 0; j < grid.size_y(); ++j)
+            for (index_t k = 0; k < grid.size_z(); ++k) {
+                if (i > 0 && j > 0 && k > 0 && i + 1 < grid.size_x() && j + 1 < grid.size_y() && k + 1 < grid.size_z())
+                    continue;
+                const auto wrap = [](index_t x, index_t n) {
+                    return x == 0 ? n - 2 : x == n - 1 ? 1 : x;
+                };
+                const auto& actual = grid(i, j, k).*member;
+                const auto& expected =
+                    grid(wrap(i, grid.size_x()), wrap(j, grid.size_y()), wrap(k, grid.size_z())).*member;
+                if (!is_finite(actual) || std::abs(actual.x - expected.x) > tolerance
+                    || std::abs(actual.y - expected.y) > tolerance || std::abs(actual.z - expected.z) > tolerance)
+                    throw std::invalid_argument(
+                        "compatible Hall curl requires synchronized periodic B/E ghosts; boundary data disagree with the N-2 tile");
+            }
+    apply_compatible_hall_curl(input, output, {grid.size_x(), grid.size_y(), grid.size_z()}, adjoint);
     return output;
 }
 
-const Cell& periodic_lower(const Grid& grid,Node n,int axis)
+const Cell& periodic_lower(const Grid& grid, Node n, int axis)
 {
-    index_t coordinate[3]={n.i,n.j,n.k};
-    const index_t size[3]={grid.size_x(),grid.size_y(),grid.size_z()};
-    coordinate[axis]=coordinate[axis]==1?size[axis]-2:coordinate[axis]-1;
-    return grid(coordinate[0],coordinate[1],coordinate[2]);
+    index_t       coordinate[3] = {n.i, n.j, n.k};
+    const index_t size[3]       = {grid.size_x(), grid.size_y(), grid.size_z()};
+    coordinate[axis]            = coordinate[axis] == 1 ? size[axis] - 2 : coordinate[axis] - 1;
+    return grid(coordinate[0], coordinate[1], coordinate[2]);
 }
 
 const Cell& electron_lower(const Grid& grid, Node n, int axis, const Config::Parameters& params)
 {
     const bool spectral = params.ohm_experimental_spectral_correction || params.ohm_experimental_compatible_curl;
     return spectral && (params.ohm_spectral_periodic_axes & (1 << axis))
-        ? periodic_lower(grid,n,axis)
-        : grid(n.i-(axis==0),n.j-(axis==1),n.k-(axis==2));
+               ? periodic_lower(grid, n, axis)
+               : grid(n.i - (axis == 0), n.j - (axis == 1), n.k - (axis == 2));
 }
 
 // Faraday differences E on faces into B on edges (backward differences),
@@ -303,7 +315,7 @@ void set_face_electron_velocity(
     // A paired Ohm law uses the deposited particle current, not n_face*UP.
     // Its ion contribution is installed below from that same raw moment.
     const double ion_velocity = params.ohm_edge_adjoint() ? 0.0 : comp<A>(cell.UP);
-    comp<A>(cell.UE)  = face_has_plasma(cell, lower, params) ? ion_velocity - (c_4pi_e_h / ne_f) * curl_B : 0.0;
+    comp<A>(cell.UE)          = face_has_plasma(cell, lower, params) ? ion_velocity - (c_4pi_e_h / ne_f) * curl_B : 0.0;
 }
 
 // Complete Ue=(J_deposited-J_Ampere)/(e*n_face) for the paired laws. Their
@@ -313,44 +325,55 @@ void set_face_electron_velocity(
 // mean differ. Standard retains its existing interpolation convention.
 void add_paired_deposited_velocity(Grid& grid, const Config::Parameters& params, SolverWorkspace& ws)
 {
-    if (!params.ohm_edge_adjoint()) return;
+    if (!params.ohm_edge_adjoint())
+        return;
     const auto& deposited = ws.deposited_face_momentum;
     if (!deposited.empty() && deposited.size() != grid.raw_size())
         throw std::invalid_argument("paired electron velocity deposited momentum snapshot size mismatch");
-    const auto ny = grid.size_y(), nz = grid.size_z();
-    const double volume = grid.cell_volume();
-    int invalid = 0;
+    const auto   ny = grid.size_y(), nz = grid.size_z();
+    const double volume  = grid.cell_volume();
+    int          invalid = 0;
 #pragma omp parallel for collapse(3) reduction(| : invalid)
-    for (index_t i = 1; i < grid.size_x()-1; ++i)
-        for (index_t j = 1; j < ny-1; ++j)
-            for (index_t k = 1; k < nz-1; ++k) {
-                const Node n{i,j,k};
-                auto& cell = at(grid,n);
-                const size_t slot = (static_cast<size_t>(i)*ny+j)*nz+k;
+    for (index_t i = 1; i < grid.size_x() - 1; ++i)
+        for (index_t j = 1; j < ny - 1; ++j)
+            for (index_t k = 1; k < nz - 1; ++k) {
+                const Node   n{i, j, k};
+                auto&        cell = at(grid, n);
+                const size_t slot = (static_cast<size_t>(i) * ny + j) * nz + k;
                 for (int axis = 0; axis < 3; ++axis) {
-                    const auto& lower = electron_lower(grid,n,axis,params);
-                    if (!face_has_plasma(cell,lower,params)) continue;
-                    const double ne = 0.5*(cell.NP+lower.NP);
+                    const auto& lower = electron_lower(grid, n, axis, params);
+                    if (!face_has_plasma(cell, lower, params))
+                        continue;
+                    const double ne     = 0.5 * (cell.NP + lower.NP);
                     const double weight = cell.UP_NP[axis], velocity = cell.UP[axis];
-                    if (!(ne>0.0) || !std::isfinite(ne) || !std::isfinite(weight)
-                        || weight<0.0 || !std::isfinite(velocity)) {
-                        invalid |= 1; continue;
+                    if (!(ne > 0.0) || !std::isfinite(ne) || !std::isfinite(weight) || weight < 0.0
+                        || !std::isfinite(velocity)) {
+                        invalid |= 1;
+                        continue;
                     }
-                    double momentum = weight*velocity;
-                    if (weight<=1.0e-6) {
-                        if (!deposited.empty()) momentum = deposited[slot][axis];
-                        else if (weight>0.0 || velocity!=0.0) {
-                            invalid |= 2; continue;
+                    double momentum = weight * velocity;
+                    if (weight <= 1.0e-6) {
+                        if (!deposited.empty())
+                            momentum = deposited[slot][axis];
+                        else if (weight > 0.0 || velocity != 0.0) {
+                            invalid |= 2;
+                            continue;
                         }
                     }
-                    const double updated = cell.UE[axis]+momentum/(volume*ne);
-                    if (!std::isfinite(updated)) { invalid |= 4; continue; }
+                    const double updated = cell.UE[axis] + momentum / (volume * ne);
+                    if (!std::isfinite(updated)) {
+                        invalid |= 4;
+                        continue;
+                    }
                     cell.UE[axis] = updated;
                 }
             }
-    if (invalid & 1) throw std::runtime_error("paired electron velocity requires positive face density and finite deposited moments");
-    if (invalid & 2) throw std::runtime_error("paired electron velocity cannot reconstruct a nonempty normalization-fallback deposit");
-    if (invalid & 4) throw std::runtime_error("paired electron velocity overflowed");
+    if (invalid & 1)
+        throw std::runtime_error("paired electron velocity requires positive face density and finite deposited moments");
+    if (invalid & 2)
+        throw std::runtime_error("paired electron velocity cannot reconstruct a nonempty normalization-fallback deposit");
+    if (invalid & 4)
+        throw std::runtime_error("paired electron velocity overflowed");
 }
 
 template <class Derivative>
@@ -360,9 +383,9 @@ void electron_velocity_sweep(Grid& grid, const Config::Parameters& params, const
     for_each_interior(grid, [&](Node n) {
         const DblVector curl_B = curl<Stagger::EdgesToFaces>(d, n);
         Cell&           cell   = at(grid, n);
-        set_face_electron_velocity<X>(cell, electron_lower(grid,n,0,params), curl_B.x, c_4pi_e_h, params);
-        set_face_electron_velocity<Y>(cell, electron_lower(grid,n,1,params), curl_B.y, c_4pi_e_h, params);
-        set_face_electron_velocity<Z>(cell, electron_lower(grid,n,2,params), curl_B.z, c_4pi_e_h, params);
+        set_face_electron_velocity<X>(cell, electron_lower(grid, n, 0, params), curl_B.x, c_4pi_e_h, params);
+        set_face_electron_velocity<Y>(cell, electron_lower(grid, n, 1, params), curl_B.y, c_4pi_e_h, params);
+        set_face_electron_velocity<Z>(cell, electron_lower(grid, n, 2, params), curl_B.z, c_4pi_e_h, params);
     });
 }
 
@@ -440,7 +463,8 @@ void set_face_electric_field(Grid&                     grid,
     const Cell&    lower = at(grid, shift<A>(n, -1));
     if (!face_has_plasma(cell, lower, params)) {
         comp<A>(cell.E) = 0.0;
-        if (ion_push) comp<A>(*ion_push) = 0.0;
+        if (ion_push)
+            comp<A>(*ion_push) = 0.0;
         return;
     }
 
@@ -454,8 +478,9 @@ void set_face_electric_field(Grid&                     grid,
     const double j        = t.c_4pi * curl_B;
 
     const double nonresistive = motional - grad_Pe / (t.e_charge * ne);
-    comp<A>(cell.E)    = nonresistive + eta_f * j;
-    if (ion_push) comp<A>(*ion_push) = nonresistive;
+    comp<A>(cell.E)           = nonresistive + eta_f * j;
+    if (ion_push)
+        comp<A>(*ion_push) = nonresistive;
     const double power = eta_f * j * j;
     dissipation += power;
     if (deposit)
@@ -484,9 +509,9 @@ void calc_magnetic_field_half_time(Grid& grid, const Config::Parameters& params,
     const GridField<&Cell::E> E{grid};
 
     if (params.ohm_experimental_compatible_curl) {
-        const auto values=compatible_grid_curl(grid,params,&Cell::E,false);
-        const auto field=flat_field(grid,values);
-        for_each_interior(grid,[&](Node n) { at(grid,n).B-=ctau_2h*field(n); });
+        const auto values = compatible_grid_curl(grid, params, &Cell::E, false);
+        const auto field  = flat_field(grid, values);
+        for_each_interior(grid, [&](Node n) { at(grid, n).B -= ctau_2h * field(n); });
         return;
     }
 
@@ -662,16 +687,16 @@ void calc_electrons_velocity(Grid& grid, const Config::Parameters& params, Solve
     print_tm("calc_electrons_velocity");
 
     if (params.ohm_experimental_compatible_curl) {
-        const auto values=compatible_grid_curl(grid,params,&Cell::B,true);
-        const auto field=flat_field(grid,values);
-        for_each_interior(grid,[&](Node n) {
-            const auto current=field(n);
-            auto& cell=at(grid,n);
-            set_face_electron_velocity<X>(cell,periodic_lower(grid,n,0),current.x,params.c_4pi_e_h(),params);
-            set_face_electron_velocity<Y>(cell,periodic_lower(grid,n,1),current.y,params.c_4pi_e_h(),params);
-            set_face_electron_velocity<Z>(cell,periodic_lower(grid,n,2),current.z,params.c_4pi_e_h(),params);
+        const auto values = compatible_grid_curl(grid, params, &Cell::B, true);
+        const auto field  = flat_field(grid, values);
+        for_each_interior(grid, [&](Node n) {
+            const auto current = field(n);
+            auto&      cell    = at(grid, n);
+            set_face_electron_velocity<X>(cell, periodic_lower(grid, n, 0), current.x, params.c_4pi_e_h(), params);
+            set_face_electron_velocity<Y>(cell, periodic_lower(grid, n, 1), current.y, params.c_4pi_e_h(), params);
+            set_face_electron_velocity<Z>(cell, periodic_lower(grid, n, 2), current.z, params.c_4pi_e_h(), params);
         });
-        add_paired_deposited_velocity(grid,params,ws);
+        add_paired_deposited_velocity(grid, params, ws);
         return;
     }
 
@@ -684,7 +709,7 @@ void calc_electrons_velocity(Grid& grid, const Config::Parameters& params, Solve
     } else {
         electron_velocity_sweep(grid, params, plain(B));
     }
-    add_paired_deposited_velocity(grid,params,ws);
+    add_paired_deposited_velocity(grid, params, ws);
 }
 
 // E = -(Ue x B)/c - grad(Pe)/(e*ne) + eta*(c/4pi)*curl(B) on the faces, zero on
@@ -724,13 +749,13 @@ void calc_electric_field(Grid& grid, Config::Parameters& params, SolverWorkspace
 
     // Face powers are kept, not only summed, so the electrons receive exactly
     // what the ledger records. Only the thermal closure can spend them.
-    const size_t cell_count = (size_t)nx * ny * nz;
-    const bool reciprocal_ohmic = params.ohmic_bulk_reaction();
+    const size_t cell_count       = (size_t)nx * ny * nz;
+    const bool   reciprocal_ohmic = params.ohmic_bulk_reaction();
     if (reciprocal_ohmic)
         ws.ion_push_E.assign(cell_count, DblVector(0.0, 0.0, 0.0));
     else
         ws.ion_push_E.clear();
-    const bool   deposit    = params.electron_energy_evolves();
+    const bool deposit = params.electron_energy_evolves();
     if (deposit) {
         ws.face_dissipation.assign(cell_count, DblVector(0.0, 0.0, 0.0));
         if (ws.joule_energy.size() != cell_count)
@@ -741,10 +766,11 @@ void calc_electric_field(Grid& grid, Config::Parameters& params, SolverWorkspace
     // The resistive term takes the same curl(B) as calc_electrons_velocity, or
     // eta would damp a different discrete mode than the one propagated. The
     // filtered copy is rebuilt: B has moved since the electron velocity.
-    const bool filt = params.curl_grid_filter_in_ohm();
-    const bool iso  = params.isotropic_curl_enabled;
+    const bool filt         = params.curl_grid_filter_in_ohm();
+    const bool iso          = params.isotropic_curl_enabled;
     const auto compatible_B = params.ohm_experimental_compatible_curl
-        ? compatible_grid_curl(grid,params,&Cell::B,true) : std::vector<DblVector>{};
+                                  ? compatible_grid_curl(grid, params, &Cell::B, true)
+                                  : std::vector<DblVector>{};
     if (filt)
         build_curl_source(grid, &Cell::B, params, HeldFaces::keep_smoothed, ws.curl_src_B);
     const GridField<&Cell::B> B{grid};
@@ -752,8 +778,9 @@ void calc_electric_field(Grid& grid, Config::Parameters& params, SolverWorkspace
     const auto                B_plain    = plain(B);
     const auto                B_smoothed = smoothed(B, params);
     const auto                ohm_curl   = [&](Node n) {
-        if (params.ohm_experimental_compatible_curl) return compatible_B[idx(n.i,n.j,n.k)];
-        return filt ? curl<Stagger::EdgesToFaces>(B_copy, n)
+        if (params.ohm_experimental_compatible_curl)
+            return compatible_B[idx(n.i, n.j, n.k)];
+        return filt   ? curl<Stagger::EdgesToFaces>(B_copy, n)
                : !iso ? curl<Stagger::EdgesToFaces>(B_plain, n)
                       : ohm_smoothed_curl(B_smoothed, n);
     };
@@ -778,7 +805,7 @@ void calc_electric_field(Grid& grid, Config::Parameters& params, SolverWorkspace
                 const Node       n{kx, ky, kz};
                 const DblVector  curl_B = ohm_curl(n);
                 DblVector* const slot   = deposit ? &face_diss[idx(kx, ky, kz)] : nullptr;
-                DblVector* const push = reciprocal_ohmic ? &ws.ion_push_E[idx(kx, ky, kz)] : nullptr;
+                DblVector* const push   = reciprocal_ohmic ? &ws.ion_push_E[idx(kx, ky, kz)] : nullptr;
                 set_face_electric_field<X>(grid, n, curl_B.x * terms.inv_h, terms, params, dissipation, slot, push);
                 set_face_electric_field<Y>(grid, n, curl_B.y * terms.inv_h, terms, params, dissipation, slot, push);
                 set_face_electric_field<Z>(grid, n, curl_B.z * terms.inv_h, terms, params, dissipation, slot, push);

@@ -23,8 +23,9 @@ namespace PIC {
 // W^T E=0 spatially, up to summation roundoff. With C=P_Y curl(D10), matching
 // adjoint Ampere and uniform B,n, omega=alpha*(D10 dot Khat_Y)*(D10 dot beta),
 // beta_i=B_i*T10_j*T10_k. This is not an exact arbitrary-B continuum symbol.
-void calc_pair10_motional(Grid& grid,const Config::Parameters& params,
-                         const std::vector<DblVector>& physical_w,
-                         std::vector<DblVector>& output);
+void calc_pair10_motional(Grid&                         grid,
+                          const Config::Parameters&     params,
+                          const std::vector<DblVector>& physical_w,
+                          std::vector<DblVector>&       output);
 
 } // namespace PIC
