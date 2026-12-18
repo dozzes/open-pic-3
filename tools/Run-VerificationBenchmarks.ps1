@@ -14,9 +14,12 @@ $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $Measure = Join-Path $RepoRoot "tools\Measure-GridMetrics.ps1"
 
 if ([string]::IsNullOrWhiteSpace($OpenPic)) {
+    # build\ first: tools\build_and_test builds open-pic there and only the
+    # test suite in build-tests\, so an open-pic.exe in build-tests\ can be
+    # older than the sources.
     $candidates = @(
-        (Join-Path $RepoRoot "build-tests\bin\Release\open-pic.exe"),
-        (Join-Path $RepoRoot "build\bin\Release\open-pic.exe")
+        (Join-Path $RepoRoot "build\bin\Release\open-pic.exe"),
+        (Join-Path $RepoRoot "build-tests\bin\Release\open-pic.exe")
     )
     $OpenPic = ($candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1)
 }

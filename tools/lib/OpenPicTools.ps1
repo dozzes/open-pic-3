@@ -25,6 +25,20 @@ function Read-GridTable {
     }
 
     $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+    # The C++ stream writes a non-finite value as inf, -inf or nan (MSVC also
+    # as -nan(ind)), which [double]::Parse in .NET Framework rejects. A column
+    # can hold one legitimately -- Ma is inf wherever B = 0 -- so the token is
+    # read as the value it names; Measure-GridMetrics fails a run whose
+    # checked metrics come out non-finite.
+    $nonFinite = @{
+        "inf" = [double]::PositiveInfinity
+        "+inf" = [double]::PositiveInfinity
+        "-inf" = [double]::NegativeInfinity
+        "nan" = [double]::NaN
+        "-nan" = [double]::NaN
+        "nan(ind)" = [double]::NaN
+        "-nan(ind)" = [double]::NaN
+    }
     $rows = New-Object System.Collections.Generic.List[double[]]
     for ($lineIndex = 1; $lineIndex -lt $lines.Count; ++$lineIndex) {
         $fields = $lines[$lineIndex].Trim() -split "\s+"
@@ -35,7 +49,8 @@ function Read-GridTable {
 
         $values = New-Object double[] $fields.Count
         for ($i = 0; $i -lt $fields.Count; ++$i) {
-            $values[$i] = [double]::Parse($fields[$i], $invariant)
+            $token = $fields[$i].ToLowerInvariant()
+            $values[$i] = if ($nonFinite.ContainsKey($token)) { $nonFinite[$token] } else { [double]::Parse($fields[$i], $invariant) }
         }
         $rows.Add($values)
     }
@@ -87,13 +102,27 @@ function Expand-OpenPicGridDumps {
         [Parameter(Mandatory = $true)][string]$RepoRoot
     )
 
-    $sevenZip = Join-Path $RepoRoot "7z.exe"
-    if (-not (Test-Path -LiteralPath $sevenZip)) {
+    $archives = @(Get-ChildItem -LiteralPath $RunDir -File |
+        Where-Object { $_.Extension -in @(".7z", ".zip") })
+    if ($archives.Count -eq 0) {
         return
     }
 
-    Get-ChildItem -LiteralPath $RunDir -File |
-        Where-Object { $_.Extension -in @(".7z", ".zip") } |
+    # A 7z.exe next to the repository first, then the one on PATH: the Lua
+    # diagnostics pack the archives with a bare "7z", so a run that produced
+    # them had one there. 7z.exe is git-ignored, so a fresh clone has none in
+    # its root; returning quietly then left only the z-plane slices to measure
+    # and every divB check failed for want of a volume.
+    $sevenZip = Join-Path $RepoRoot "7z.exe"
+    if (-not (Test-Path -LiteralPath $sevenZip)) {
+        $onPath = Get-Command 7z -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -eq $onPath) {
+            throw "7z.exe not found in $RepoRoot or on PATH; cannot restore the whole-grid dumps of $RunDir"
+        }
+        $sevenZip = $onPath.Source
+    }
+
+    $archives |
         ForEach-Object {
             & $sevenZip e -y ("-o{0}" -f $RunDir) $_.FullName "all_xyz_grd_*.dat" | Out-Null
             if ($LASTEXITCODE -ne 0) {

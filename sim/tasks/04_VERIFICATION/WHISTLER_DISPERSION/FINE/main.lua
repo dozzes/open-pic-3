@@ -2,23 +2,19 @@
 -- =====================================================================
 -- Purpose: docs/literature/AHKASH_Comparison.md sec.5 -- does OpenPIC's leapfrog/
 -- FDTD time scheme reproduce the parallel whistler dispersion relation
--- (docs/model/Hybrid_Condition_h_gt_cWpi.md, "Whistler-Branch Argument"):
+-- (docs/model/Hybrid_Condition_h_gt_cWpi.md, "The Parallel Whistler Branch"):
 --
 --   omega = V_A * k * ( sqrt(1 + (k*d_i/2)^2) + k*d_i/2 )     ["+" branch]
 --
 -- FINE-regime companion of ../COARSE/main.lua -- identical physics
 -- (n0, B0, k), identical box (length_x = 63.34197 cm, 7 wavelengths),
--- only h is halved (h = d_i instead of 2*d_i, the "resolving regime" of
--- docs/model/Hybrid_Condition_h_gt_cWpi.md, same regime as the HFINE
--- h_override cases in 09_DENSE_CLOUD). See ../COARSE/main.lua header for
--- the full derivation and analysis method (circular B seed selects the
--- whistler branch only; read Bx(t),By(t) from any one cell of the
--- existing all_z_<center>_grd_*.dat time series; the numerical rotation
--- period from Bx(t) zero-crossings is compared to the analytic T below
--- at BOTH resolutions -- if FINE does not track the analytic T better
--- than COARSE (or gets worse), that is evidence the time-integration
--- scheme itself struggles in the resolving regime, independent of the
--- m=4 front mode / ISOCURL findings in docs/q4/M4_Remedies_Summary.md).
+-- only h is halved (h = d_i instead of 2*d_i, the resolving regime of
+-- docs/model/Hybrid_Condition_h_gt_cWpi.md). See ../COARSE/main.lua
+-- header for the seed (a circular B perturbation selects the whistler
+-- branch only) and the analysis method (DFT of Bx(t) + i*By(t) at one
+-- cell). The peak frequency is compared with the analytic omega below at
+-- both resolutions: if FINE does not track it at least as well as
+-- COARSE, the time integration itself degrades in the resolving regime.
 --
 -- Derived parameters (same k, box as COARSE; only h differs):
 --   d_i = 0.7200848 cm   V_A0 = 689757.08 cm/s   Wci = 957883.13 rad/s

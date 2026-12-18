@@ -2,7 +2,7 @@
 -- =====================================================================
 -- Purpose: docs/literature/AHKASH_Comparison.md sec.5 -- does OpenPIC's leapfrog/
 -- FDTD time scheme reproduce the parallel whistler dispersion relation
--- (docs/model/Hybrid_Condition_h_gt_cWpi.md, "Whistler-Branch Argument"):
+-- (docs/model/Hybrid_Condition_h_gt_cWpi.md, "The Parallel Whistler Branch"):
 --
 --   omega = V_A * k * ( sqrt(1 + (k*d_i/2)^2) + k*d_i/2 )     ["+" branch]
 --
@@ -13,14 +13,15 @@
 -- also excite) so a single probe point gives a clean rotation frequency,
 -- not a beat pattern. Since the seed depends only on z, every cell in a
 -- z=const plane has identical Bx,By at all times -- read any one cell
--- from the existing all_z_<center>_grd_*.dat time series (diag.lua) as
--- Bx(t), By(t) at the probe; extract the numerical rotation frequency
--- from successive zero-crossings of Bx(t) (period T_num = 2*pi/omega_num)
--- and compare to the analytic T above.
+-- from the whole-grid dumps as Bx(t), By(t) at the probe, take the
+-- discrete Fourier transform of Bx(t) + i*By(t) over the whole run and
+-- compare its peak frequency with the analytic omega above. Zero
+-- crossings of Bx(t) are not used: |Bx + i*By| is modulated in time, and
+-- a single-cycle period depends on where in that envelope it is taken.
 --
--- This is the COARSE-regime companion of ./../FINE/main.lua (h = d_i):
--- same physics (n0, B0, k), h = 2*d_i (the historical floor-pinned
--- default, physics.lua's h = max(2*c/Wpi, RL/points_on_RL)).
+-- This is the COARSE-regime companion of ../FINE/main.lua (h = d_i):
+-- same physics (n0, B0, k), h = 2*d_i, the coarse regime of
+-- docs/model/Hybrid_Condition_h_gt_cWpi.md.
 --
 -- Derived parameters (n0=1e15 cm^-3, mi=mp, B0=100 G -- same convention
 -- as 04_VERIFICATION/LINEAR_ALFVEN):
@@ -32,7 +33,7 @@
 --   tau: Wci-limited (0.02/Wci) = 2.0879374e-08 s -- same tau as FINE,
 --     since Wci does not depend on h -> steps_per_period ~= 490.6
 --   time_steps = 1500 (~3.06 periods), save_time_steps = 5
---     (~98 samples/period -- plenty for zero-crossing timing)
+--     (~98 samples/period -- well above the Nyquist limit)
 --
 -- Run: opic main.lua   (from this directory)
 

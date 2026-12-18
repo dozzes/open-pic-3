@@ -10,7 +10,7 @@ OpenPIC has been tested on Windows 11 and Ubuntu 26.04 LTS.
 
 OpenPIC is research-oriented scientific software intended for plasma simulation, numerical experimentation, verification studies, and reproducible computational research.
 
-The Windows build using MSVC 2022 is the primary verified configuration, with MPI support through Microsoft MPI.
+The Windows build using MSVC from Visual Studio 2026 is the primary verified configuration, with MPI support through Microsoft MPI.
 The Ubuntu build (GCC, OpenMPI) also works — see [Quick Start (Ubuntu)](#quick-start-ubuntulinux) — but has not been verified as thoroughly as Windows.
 
 ## Quick Start
@@ -19,7 +19,13 @@ The instructions below cover Windows and Ubuntu/Linux.
 
 ## Quick Start (Windows)
 
-Run these commands from a **Developer Command Prompt for Visual Studio 2022**.
+Run these commands from a command prompt in which the x64 compiler environment of Visual Studio 2026 is loaded:
+
+```bat
+call "C:\Program Files\Microsoft Visual Studio\18\<Edition>\VC\Auxiliary\Build\vcvars64.bat"
+```
+
+Replace `<Edition>` with the installed edition (`Community`, `Professional`, `Enterprise` or `Insiders`).
 
 ### 1. Clone the Repository
 
@@ -225,9 +231,9 @@ cd open-pic-3
 
 Windows:
 
-* Microsoft Visual Studio 2022 with MSVC
+* Microsoft Visual Studio 2026 with MSVC (x64)
 * Microsoft MPI for MPI-enabled builds
-* Run all commands from a **Developer Command Prompt for Visual Studio 2022**
+* Run all commands after `call "C:\Program Files\Microsoft Visual Studio\18\<Edition>\VC\Auxiliary\Build\vcvars64.bat"`
 
 Ubuntu/Linux:
 
@@ -435,12 +441,37 @@ Available verification and benchmark scenarios are located under:
 sim/tasks/04_VERIFICATION/
 ```
 
-To build and run the C++ test suite (same commands on Windows and Linux):
+One script builds OpenPIC in Release, builds the C++ test suite and runs it:
+
+```text
+tools\build_and_test.cmd     (Windows: loads vcvars64.bat itself if needed)
+tools/build_and_test.sh      (Linux)
+```
+
+The same steps by hand (same commands on Windows and Linux):
 
 ```text
 cmake -S . -B build-tests -DOPENPIC_BUILD_TESTS=ON
 cmake --build build-tests --config Release --target openpic_tests
 ctest --test-dir build-tests -C Release --output-on-failure
+```
+
+All 13 verification cases run through one script (Windows, after
+`tools\build_and_test.cmd`). With `-KeepArtifacts` each run stays next to its
+case as `VV_<case>_<stamp>`; the script ends with a Summary table:
+
+```text
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\Run-VerificationBenchmarks.ps1 -KeepArtifacts
+```
+
+The two whistler cases take the longest (about 7 and 48 minutes).
+An HTML report of the latest set of runs, with a description of each case, its
+criterion, plots and animations, is written to
+`sim\tasks\04_VERIFICATION\VV_report_<stamp>\index.html`
+(needs Python with numpy, scipy, pandas, matplotlib and Pillow, and `7z` in PATH):
+
+```text
+python tools\make_verification_report.py sim\tasks\04_VERIFICATION
 ```
 
 See:

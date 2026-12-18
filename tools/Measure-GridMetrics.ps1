@@ -217,6 +217,16 @@ $metrics = [ordered]@{
 $ok = $true
 $failures = New-Object System.Collections.Generic.List[string]
 
+# Every expectation, None included: a NaN passes each "-gt tolerance" test
+# below, and a run whose fields went non-finite is not a smoke pass.
+foreach ($name in @($metrics.Keys)) {
+    $value = $metrics[$name]
+    if ($value -is [double] -and ([double]::IsNaN($value) -or [double]::IsInfinity($value))) {
+        $ok = $false
+        $failures.Add("$name is not finite")
+    }
+}
+
 if ($Expectation -eq "UniformEquilibrium") {
     if ([Math]::Abs($metrics.NP_mean - $NpExpected) -gt $NpMeanTolerance) {
         $ok = $false
