@@ -224,6 +224,16 @@ It needs Python with numpy, scipy, pandas, matplotlib and Pillow, and `7z` on
 PATH if the runs packed their whole-grid dumps into `<step>.7z`. A case run by
 hand in its own directory is added with `--extra <name>=<case directory>`.
 
+`ION_BEAM_UNSTABLE` is run this way: it takes about 8 minutes, as long as the
+rest of the set, so the runner leaves it out. After the run in its directory:
+
+```text
+python tools\make_verification_report.py sim\tasks\04_VERIFICATION --extra ion-beam-unstable=sim\tasks\04_VERIFICATION\ION_BEAM_UNSTABLE
+```
+
+With no runner set next to it, the report goes to
+`sim\tasks\04_VERIFICATION\VV_report_manual\index.html`.
+
 A single case can also be run by hand from its directory:
 
 Windows:
@@ -258,6 +268,7 @@ criterion.
 | `inflow-density-conservation` | `INFLOW_DENSITY_CONSERVATION` | Field-free plasma drifting along x through a 21-node box, injected at the inflow wall, 2000 steps | Runner and report: density at the box centre within 2 % of the background after 3 warm-up records (`tools/verify_inflow_density.py`) |
 | `whistler-dispersion-coarse` | `WHISTLER_DISPERSION/COARSE` | Circularly polarized seed on `Bz0`, k·d_i = 0.5, h = 2·d_i, 12×12×45 nodes, 500 steps; the seed excites the whistler and the ion-cyclotron wave | Runner and report: both frequencies of a two-line fit within 0.1 % of the Standard scheme's discrete ones (the cold-plasma relation with k → (2/h)·sin(kh/2)) |
 | `whistler-dispersion-fine` | `WHISTLER_DISPERSION/FINE` | The same at h = d_i, 12×12×89 nodes | Runner and report: as COARSE, and the convergence order to the cold-plasma relation between COARSE and FINE in 1.5–2.5 on both lines |
+| `ion-beam-unstable` (by hand, not in the runner) | `ION_BEAM_UNSTABLE` | Cold beam, V_b = 10 V_A and density fraction 0.05, through a cold core at rest along `B0`; 189×12×12 nodes, h ≈ d_i, four wavelengths of the fastest mode (\|k\|·d_i = 0.134), seed 10⁻⁵ B0; the box is open along the beam, which leaves at +x and is injected fresh at −x; 6000 steps = 30/Ω_ci, about 8 minutes | Report: growth rate of the fastest mode on the last wavelength, fitted over Ω_ci·t = 5 … x/V_b (before the fresh beam reaches it), within 5 % of γ = 0.298 Ω_ci of the linear initial-value solution with the same seed (`docs/model/ion_beam_instability_derivation.tex`) |
 
 The discrete-frequency criteria hold the scheme's known dispersion error at its
 present level: a change of the scheme that moves the frequencies by more than

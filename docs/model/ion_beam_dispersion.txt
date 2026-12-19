@@ -1,0 +1,15 @@
+Galilean check (f_b = 1 must equal f_b = 0 shifted by k V_b):
+  k=+0.70 V=2.0: max |difference| = 2.75e-14
+  k=-1.30 V=5.0: max |difference| = 3.17e-13
+
+V_b = 10.0 V_A, f_b = 0.05:  gamma and omega_r of the fastest root
+  fastest: |k| d_i = 0.1340, gamma = 0.2981 Omega_ci
+  box of 4 wavelengths, L = 187.56 d_i; its modes:
+    m=1: k d_i=0.0335  gamma=0.0792  omega_r=+0.0262
+    m=2: k d_i=0.0670  gamma=0.1841  omega_r=+0.0966
+    m=3: k d_i=0.1005  gamma=0.2685  omega_r=+0.2328
+    m=4: k d_i=0.1340  gamma=0.2981  omega_r=+0.4032
+    m=5: k d_i=0.1675  gamma=0.2666  omega_r=+0.5857
+    m=6: k d_i=0.2010  gamma=0.1598  omega_r=+0.0357
+    m=7: k d_i=0.2345  gamma=0.1611  omega_r=+0.0365
+    m=8: k d_i=0.2680  gamma=0.1566  omega_r=+0.0361

@@ -21,6 +21,8 @@ test_params.txt
 lua_params.txt
 opic_config.txt
 opic_trace.log
+whistler_margin.txt
+*.7z
 diag/
 
 # MPI validation run directories (created by mpi_check scripts)

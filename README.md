@@ -460,7 +460,7 @@ cmake --build build-tests --config Release --target openpic_tests
 ctest --test-dir build-tests -C Release --output-on-failure
 ```
 
-All 10 verification cases run through one script (Windows, after
+Ten of the 11 verification cases run through one script (Windows, after
 `tools\build_and_test.cmd`). With `-KeepArtifacts` each run stays next to its
 case as `VV_<case>_<stamp>`; the script ends with a Summary table:
 
@@ -485,6 +485,17 @@ if the runs packed their dumps):
 python tools\make_verification_report.py sim\tasks\04_VERIFICATION
 ```
 
+`ION_BEAM_UNSTABLE` takes about 8 minutes, as long as the rest of the set, so
+the runner leaves it out. Run it by hand from its directory and add it to the
+report with `--extra`:
+
+```text
+cd /d sim\tasks\04_VERIFICATION\ION_BEAM_UNSTABLE
+..\..\..\..\build\bin\Release\open-pic.exe main.lua
+cd /d ..\..\..\..
+python tools\make_verification_report.py sim\tasks\04_VERIFICATION --extra ion-beam-unstable=sim\tasks\04_VERIFICATION\ION_BEAM_UNSTABLE
+```
+
 See:
 
 * [Build and run C++ verification tests](docs/OpenPIC_User_Guide.md#build-and-run-c-verification-tests)
@@ -504,6 +515,7 @@ for the complete verification and regression-checking workflow.
 | Whistler dispersion (coarse) | `WHISTLER_DISPERSION/COARSE` | Whistler and ion-cyclotron frequencies at k·d_i = 0.5 and h = 2·d_i within 0.1 % of the Standard scheme's discrete frequencies (the cold-plasma formula with k → (2/h)·sin(kh/2)), so the scheme error cannot grow |
 | Whistler dispersion (fine) | `WHISTLER_DISPERSION/FINE` | Same comparison at h = d_i, plus second-order convergence to the cold-plasma formula against COARSE |
 | Inflow density conservation | `INFLOW_DENSITY_CONSERVATION` | Background density stays constant under continuous inflow/outflow particle injection: density at the box centre within 2 % of the background |
+| Ion/ion beam instability | `ION_BEAM_UNSTABLE` | Growth of the cold ion/ion beam instability (V_b = 10 V_A, beam fraction 0.05) on the last wavelength of a box open along the beam: growth rate within 5 % of γ = 0.298 Ω_ci of the linear initial-value solution with the same seed. Run by hand (about 8 minutes), not by the runner |
 
 The `main.lua` header of each case gives its derivation and the measured
 numbers behind its criterion. No benchmark output is stored in the repository;

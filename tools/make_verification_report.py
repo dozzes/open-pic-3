@@ -562,6 +562,126 @@ def case_inflow(run):
     return verdict, body
 
 
+def mode_coefficient(a, b, m):
+    """Complex Fourier coefficient of (a + i b) for exp(i 2 pi m j / n) along
+    the line, m of either sign (the sign is the helicity); the last node
+    duplicates the first and is left out."""
+    z = (a + 1j * b)[:, :-1]
+    n = z.shape[1]
+    return z @ np.exp(-2j * np.pi * m * np.arange(n) / n) / n
+
+
+def mode_amplitude(coord, a, b, m):
+    return np.abs(mode_coefficient(a, b, m))
+
+
+# ION_BEAM_UNSTABLE: beam fraction, beam speed (V_A), growth rate of the
+# fastest root (docs/model/ion_beam_dispersion.txt), tolerance on the growth
+# rate error, start of the fit window (1/Omega_ci): by then the growing root
+# has overtaken the neutral one the seed also excites.
+ION_BEAM_FB, ION_BEAM_VB, ION_BEAM_GAMMA = 0.05, 10.0, 0.2981
+ION_BEAM_TOL, ION_BEAM_T0 = 0.05, 5.0
+
+
+def ion_beam_linear_solution(k, b0, t):
+    """|b(t)| of the linear initial-value problem of the case for one mode
+    b = dBy + i dBz ~ exp(i k x), seeded with b = b0 and no ion velocity, as
+    the case seeds it. Units B0, V_A, 1/Omega_ci, d_i. Cold core at rest
+    and cold beam with transverse velocities u_s; massless electrons carry
+    the mean ion velocity V_e = f_b V_b and the current:
+        db/dt = k e,  du_s/dt = -i k V_s u_s + e - i u_s + i V_s b,
+        e = i (sum_s n_s u_s + k b) - i V_e b.
+    Its fastest root is the gamma of docs/model/ion_beam_dispersion.txt; the
+    seed excites all three roots, which a growth fit over a few e-foldings
+    cannot separate."""
+    n = np.array([1 - ION_BEAM_FB, ION_BEAM_FB])
+    v = np.array([0.0, ION_BEAM_VB])
+    eb = 1j * k - 1j * (n * v).sum()
+    a = np.zeros((3, 3), complex)
+    a[0, 0], a[0, 1:] = k * eb, k * 1j * n
+    for s in range(2):
+        a[1 + s, 0] = eb + 1j * v[s]
+        a[1 + s, 1:] = 1j * n
+        a[1 + s, 1 + s] += -1j * k * v[s] - 1j
+    lam, vec = np.linalg.eig(a)
+    c = np.linalg.solve(vec, np.array([b0, 0, 0], complex))
+    return np.abs((vec[0] * c) @ np.exp(np.outer(lam, t)))
+
+
+def case_ion_beam(run):
+    plane = [p for p in run.diag_prefixes() if p.startswith("all_z")]
+    if plane:
+        # Wave along x; a z-plane holds the x axis. Mean over y.
+        series = run.diag_series(plane[0])
+        steps, by, bz = [], [], []
+        for s, p in series:
+            df = read_dump(p)
+            g = df.groupby("X")
+            steps.append(s)
+            by.append(g["By"].mean().to_numpy())
+            bz.append(g["Bz"].mean().to_numpy())
+            coord = np.asarray(sorted(df["X"].unique()), dtype=float)
+        d = {"steps": np.asarray(steps), "By": np.stack(by), "Bz": np.stack(bz), "B_mean": [1.0]}
+    else:
+        d = run.whole_grid_reduced(line_profile("X", ["By", "Bz"]), "profile_X")
+        coord = d["coord"][0]
+    t, tl = run.time_axis(d["steps"], float(d["B_mean"][0]))
+    parts = [fig_html(space_time(coord, t, d["By"], "node X", tl, "By"))]
+    parts.append(line_animation(coord, t, [d["By"], d["Bz"]], ["By", "Bz"], "node X", tl, "B⊥"))
+    fig, axes = plt.subplots(1, 2, figsize=(11, 3.6), sharey=True)
+    for ax, sign in zip(axes, (-1, 1)):
+        for m in range(1, 7):
+            ax.semilogy(t, np.maximum(mode_amplitude(coord, d["By"], d["Bz"], sign * m), 1e-30), label=f"m = {m}")
+        ax.set_xlabel(tl)
+        ax.set_title(f"By + iBz ∝ exp({'−' if sign < 0 else '+'}i 2π m x / L)")
+        ax.grid(alpha=0.3)
+    axes[0].set_ylabel("|Fourier amplitude|")
+    axes[1].legend(ncol=2)
+    parts.append(fig_html(fig, "Modes along x (m = wavelengths per box), both helicities"))
+    # The box is open along x: the beam leaves at +x and is re-injected
+    # unperturbed at -x, so the mode is reset from the inflow end and the
+    # amplitude over the whole box falls behind the linear solution from
+    # Omega_ci t ~ 3. The check reads the last wavelength (x >= 3L/4),
+    # before the fresh beam reaches it (t <= x/V_b), and compares the
+    # growth there with the linear initial-value solution of the same
+    # seed. The growing helicity is By + iBz ~ exp(-i k x), m = -4.
+    z = (d["By"] + 1j * d["Bz"])[:, :-1]
+    nx = z.shape[1]
+    h = grid_step_in_di(run, plane[0]) if plane else 1.0
+    k = -2 * np.pi * 4 / (nx * h)
+    j = np.arange(nx)
+    lo = 3 * nx // 4
+    phase = np.exp(2j * np.pi * 4 * j / nx)
+    a_box = np.abs(z @ phase / nx)
+    a_end = np.abs(z[:, lo:] @ phase[lo:] / (nx - lo))
+    lin = ion_beam_linear_solution(k, a_box[0], t)
+    t_end = lo * h / ION_BEAM_VB
+    sel = (t >= ION_BEAM_T0 - 1e-9) & (t <= t_end + 1e-9)
+    if sel.sum() >= 5:
+        g_run = float(np.polyfit(t[sel], np.log(a_end[sel]), 1)[0])
+        g_lin = float(np.polyfit(t[sel], np.log(lin[sel]), 1)[0])
+        g_box = float(np.polyfit(t[sel], np.log(a_box[sel]), 1)[0])
+        err = (g_run - g_lin) / ION_BEAM_GAMMA
+        verdict = Verdict("pass" if abs(err) <= ION_BEAM_TOL else "fail",
+                          f"mode m = 4 on the last wavelength (x ≥ {lo * h:.0f} d_i), Ω_ci t = {t[sel][0]:.3g}…{t[sel][-1]:.3g} "
+                          f"(before the beam injected at −x reaches it): growth rate {g_run:.4f} Ω_ci against "
+                          f"{g_lin:.4f} of the linear solution with the same seed, error {err:+.1%} of "
+                          f"γ = {ION_BEAM_GAMMA}, tolerance {ION_BEAM_TOL:.0%}. Over the whole open box "
+                          f"{g_box:.4f}: the inflow resets the mode")
+    else:
+        verdict = Verdict("fail", f"fewer than 5 records in Ω_ci t = {ION_BEAM_T0}…{t_end:.3g}")
+    fig, ax = plt.subplots(figsize=(7, 3.4))
+    ax.semilogy(t, a_end, label="|m = 4|, last wavelength")
+    ax.semilogy(t, a_box, label="|m = 4|, whole box")
+    ax.semilogy(t, lin, "k--", label="linear solution, same seed")
+    ax.axvspan(ION_BEAM_T0, t_end, color="g", alpha=0.1, label="fit window")
+    ax.set_xlabel(tl)
+    ax.legend()
+    ax.grid(alpha=0.3)
+    parts.insert(0, fig_html(fig, "Growth of the fastest mode against the linear initial-value solution"))
+    return verdict, "".join(parts)
+
+
 def grid_step_in_di(run, prefix):
     """h / d_i of the run. The c_Wpi column of a dump holds the local d_i / h,
     so the first dump of a plane with the background density gives it."""
@@ -763,6 +883,7 @@ HANDLERS = {
     "field-loop-divb": case_divb,
     "orszag-tang-2d": case_divb,
     "inflow-density-conservation": case_inflow,
+    "ion-beam-unstable": case_ion_beam,
     "whistler-dispersion-coarse": case_whistler,
     "whistler-dispersion-fine": case_whistler,
 }
@@ -841,6 +962,16 @@ DESCRIPTIONS = {
                                     "background after 3 warm-up records. With one macroparticle per cell on a regular "
                                     "lattice, linear (CIC) weighting gives exactly NP = 1, so the check finds gaps "
                                     "and seams of the injection, not noise."),
+    "ion-beam-unstable": ("Cold proton beam, V_b = 10 V_A with beam fraction f_b = 0.05, through a cold core at rest; "
+                          "B0 along x. Box of 189&times;12&times;12 nodes, h &asymp; 1.0 d_i, holding 4 wavelengths of the "
+                          "fastest mode (|k| d_i = 0.134); seed 10<sup>-5</sup> B0; 2&times;2&times;2 particles per cell; "
+                          "6000 steps = 30/&Omega;<sub>ci</sub>. Linear theory (docs/model/ion_beam_dispersion.py) gives "
+                          "growth rate &gamma; = 0.2981 &Omega;<sub>ci</sub> and &omega;<sub>r</sub> = 0.4032 "
+                          "&Omega;<sub>ci</sub> for box mode m = 4. The box is open along x: the beam leaves at +x and "
+                          "enters unperturbed at &minus;x, so the mode is reset from the inflow end. "
+                          "<b>Criterion</b>: on the last wavelength of the box, before the fresh beam reaches it "
+                          "(&Omega;<sub>ci</sub>t = 5 &hellip; x/V<sub>b</sub>), the growth rate of mode m = 4 matches "
+                          "that of the linear initial-value solution with the same seed within 5 % of &gamma;."),
     "whistler-dispersion-coarse": _WHISTLER.format(
         grid="h = 2 d_i, 12&times;12&times;45 nodes",
         criterion="<b>Criterion</b>: both fitted frequencies within 0.1 % of the discrete ones "
@@ -914,7 +1045,7 @@ def main():
     ap.add_argument("--cache", type=Path)
     ap.add_argument("--case", action="append", help="only these case names (repeatable)")
     ap.add_argument("--extra", action="append", default=[], metavar="NAME=DIR",
-                    help="also a run made by hand in DIR (e.g. linear-magnetosonic=<case dir>); repeatable")
+                    help="also a run made by hand in DIR (e.g. ion-beam-unstable=<case dir>); repeatable")
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     # A run directory holds its main.lua; this skips the report and its cache.

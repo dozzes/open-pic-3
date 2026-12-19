@@ -11,7 +11,7 @@ AdjointA2 removal exists only here. The verification suite itself came from
 `open-pic-2` branch `feature/verification-suite` and was fast-forwarded into
 upstream `main` on 2026-12-19; the report changes of `31fc72d` followed in
 `7ac8f6e5`. The inflow-script and runner changes of `31fc72d` were not taken
-back upstream, and the release drops one upstream case. A port that copies upstream files or
+back upstream. A port that copies upstream files or
 applies an upstream diff blindly undoes both; the procedure below keeps them.
 
 ## Current baseline
@@ -31,10 +31,10 @@ State of each carried path against upstream `7ac8f6e5`:
 | `tests/openpic_tests.cpp` | upstream minus the AdjointA2 and Pair4 tests, plus `removed_ohm_laws_are_refused` (`ccb3f92`) |
 | `tests/fixtures/` | upstream subset: `hybrid_vpic_input_check.lua` and `standard_hotspot_q55.json` belong to research tests and are not carried. Upstream's research test targets are not carried either |
 | `sim/lib/groups/physics.lua`, `params_log.lua`, `sim_core.lua` | upstream minus the AdjointA2 removal (`ccb3f92`) |
-| `sim/lib/groups/state_schema.lua` | upstream minus the AdjointA2 removal (`ccb3f92`); the comment on the beam geometry names no verification case, since upstream points to `ION_BEAM_UNSTABLE`, which is not carried (`31fc72d`) |
+| `sim/lib/groups/state_schema.lua` | upstream minus the AdjointA2 removal (`ccb3f92`) |
 | `sim/lib/groups/diag.lua`, `sim/lib/utils.lua`, `sim/lib/verification_diag.lua` | byte-identical to upstream |
 | other flat `sim/lib/*.lua` | byte-identical to upstream; `hybrid_vpic_input.lua` and `q4_fixed_background_lattice.lua` are research libraries and are not carried |
-| `sim/tasks/04_VERIFICATION/` | upstream without `ION_BEAM_UNSTABLE`; every carried file is byte-identical; see [Verification suite](#verification-suite-31fc72d) |
+| `sim/tasks/04_VERIFICATION/` | upstream; every file is byte-identical except the header of `ION_BEAM_UNSTABLE/main.lua`; see [Verification suite](#verification-suite-31fc72d) |
 | `tools/make_verification_report.py`, `tools/verify_inflow_density.py`, `tools/Run-VerificationBenchmarks.ps1`, `tools/lib/OpenPicTools.ps1` | upstream with the release deltas listed in [Verification suite](#verification-suite-31fc72d) |
 | `sim/tasks/MPI_Tests/*/main.lua` | upstream case body under this repository's header comment |
 
@@ -118,7 +118,8 @@ git grep -n removed_ohm_laws_are_refused -- tests/openpic_tests.cpp
 ```
 
 After the port, build, run `ctest` and the verification runner
-(`tools/Run-VerificationBenchmarks.ps1`, 10 cases); then record the new
+(`tools/Run-VerificationBenchmarks.ps1`, 10 cases) and `ION_BEAM_UNSTABLE` by
+hand; then record the new
 release `src/` tree and the new upstream baseline in the tables above.
 
 ## What must not be ported
@@ -184,21 +185,21 @@ only the lines of the removed parameters differ in `lua_params.txt` and
 The release runs 10 cases from `sim/tasks/04_VERIFICATION/`, each with a
 PASS or METRIC_FAIL verdict. The suite was written in `open-pic-2` branch
 `feature/verification-suite` and taken here at `095355bf`; upstream `main` has
-held it since 2026-12-19. Against upstream it differs in the dropped case and
-in the tools below.
+held it since 2026-12-19. Against upstream it differs in the header of
+`ION_BEAM_UNSTABLE` and in the tools below.
 
 | Change | Note |
 |---|---|
 | `LINEAR_MAGNETOSONIC_PAIR2` added | magnetosonic wave under Pair2, checked against the discrete relation of Pair2 with CompatibleQuadratic particles |
 | `LINEAR_MAGNETOSONIC`, `WHISTLER_DISPERSION/{COARSE,FINE}`, `lib/verification_common.lua` | `095355bf` versions, unchanged upstream since |
 | `LINEAR_ALFVEN`, `ION_BEAM_RESONANT`, `HYBRID_CONDITION_H_GT_CWPI` | deleted; upstream deleted them too |
-| `ION_BEAM_UNSTABLE` | upstream has it; not carried here: its growth rate is 15.8 % below linear theory and the shortfall is not explained |
+| `ION_BEAM_UNSTABLE` | upstream `79c3c06e` case. The earlier shortfall of 15.8 % against linear theory came from the open box: the beam injected fresh at −x resets the mode, so the growth over the whole box falls behind. The case reads the growth on the last wavelength before the fresh beam reaches it and compares it with the linear initial-value solution of the same seed: +1.5 % of γ on the upstream run of 2026-12-17. Its header points to `docs/model/` for the theory and says how to run it by hand (about 8 minutes); the runner leaves it out |
 
 The verification tools differ from upstream `7ac8f6e5` as follows:
 
 | File | Delta |
 |---|---|
-| `tools/make_verification_report.py` | no `ion-beam-unstable` handler: `case_ion_beam`, its mode helpers, its dispatch entry and its case description are left out; the `--extra` help example names `linear-magnetosonic` instead of `ion-beam-unstable`. Everything else is upstream |
+| `tools/make_verification_report.py` | the `ion-beam-unstable` handler of upstream `79c3c06e` without its branch for the deleted `ION_BEAM_RESONANT`; the theory files it cites are under `docs/model/`, not `docs/paper/`. Everything else is upstream |
 | `tools/verify_inflow_density.py` | reads the dump with `numpy.genfromtxt`, since the upstream `dat_io` module is not carried |
 | `tools/Run-VerificationBenchmarks.ps1` | case manifest lists the 10 cases of the runner and copies each verbatim (no shortening); unpacks archived grid dumps through `Expand-OpenPicGridDumps`; checks the inflow case through `tools/verify_inflow_density.py` and the magnetosonic and whistler cases through `tools/make_verification_report.py` run on one case; prints the expected and remaining time; prints each case as one indented block (grid metrics, the check's own lines read as UTF-8, verdict with seconds) and a summary with the report path; deletes the directories of passed cases at the end |
 | `tools/lib/OpenPicTools.ps1` | against `7ac8f6e5`: `Expand-OpenPicGridDumps` restores only the whole-grid dump of the latest step, the one `Measure-GridMetrics.ps1` reads, and `Invoke-OpenPicProcess` gives the engine an empty file as stdin, so that a failed run exits instead of waiting for a key in a hidden window. Both were ported to `open-pic-2` on 2026-12-19; once that commit is upstream, the file is byte-identical and no longer a delta |
@@ -214,7 +215,7 @@ passed cases) and the `verify_inflow_density.py` delta exist only here.
 
 To port a later change of the suite, take `git diff <baseline> <new>` over
 `sim/tasks/04_VERIFICATION` and the four tools above and apply it by hand,
-keeping these deltas and leaving out `ION_BEAM_UNSTABLE`.
+keeping these deltas.
 
 ### Other files
 
@@ -225,6 +226,8 @@ keeping these deltas and leaving out `ION_BEAM_UNSTABLE`.
 | `tools/Run-MpiTaskGridChecks.ps1` | upstream script with the executable `build-mpi\bin\Release\open-pic_mpi.exe`; caps each copy through `state.max_time_steps` |
 | `sim/lib/README.md`, `sim/lib/groups/README.md` | upstream text without references to case families, notes and measurement scripts that exist only in the development repository, and without the removed Ohm modes |
 | `sim/tasks/MPI_Tests/` | five cases with no upstream directory counterpart; each is an upstream case shortened for serial-vs-MPI grid checks |
+| `docs/model/ion_beam_dispersion.py`, `ion_beam_dispersion.txt`, `ion_beam_instability_derivation.tex` | upstream `docs/paper/` files of the same names; the derivation without its section on the earlier, wrong derivation and without the name of the deleted case `ION_BEAM_RESONANT` |
+| `.gitignore` | release list; ignores `whistler_margin.txt` and `*.7z`, which a case run by hand leaves in its directory (upstream keeps all case output out with an allow-list for `sim/tasks/`) |
 | `README.md`, `docs/`, `CONTRIBUTING.md`, `CITATION.cff` | release documentation |
 
 ## Repository roles

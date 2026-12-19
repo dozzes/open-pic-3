@@ -1,0 +1,93 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage[margin=2.5cm]{geometry}
+\title{Parallel ion/ion beam instability in the hybrid model:\\
+linear dispersion relation with the electron drift}
+\date{}
+\begin{document}
+\maketitle
+
+\section{Model}
+
+Two cold ion populations $s\in\{c,b\}$ of the same species stream along a
+uniform field $\mathbf B_0=B_0\hat{\mathbf z}$: a core at rest with density
+$(1-f_b)n$ and a beam with velocity $V_b\hat{\mathbf z}$ and density $f_b n$.
+The electrons are a massless fluid that keeps the plasma quasineutral and
+carries no net current along $\hat{\mathbf z}$; transverse waves do not
+perturb the density, so the electron pressure gradient drops out. Their
+equilibrium velocity equals the mean ion velocity,
+\begin{equation}
+  U_{e0} = f_b V_b .
+\end{equation}
+Units: $\Omega_{ci}=d_i=V_A=1$, so $B_0=1$, $e/m=1$, $c=1$ and $4\pi n e=1$.
+
+Perturbations vary as $\exp[i(kz-\omega t)]$ and are transverse:
+$\delta\mathbf B,\ \mathbf E,\ \mathbf v_s\perp\hat{\mathbf z}$. The
+linearized equations are
+\begin{align}
+  -i(\omega-kV_s)\,\mathbf v_s &= \mathbf E + \mathbf v_s\times\hat{\mathbf z}
+      + V_s\,\hat{\mathbf z}\times\delta\mathbf B, \label{eq:mom}\\
+  \mathbf E &= -\mathbf U_i\times\hat{\mathbf z} + \mathbf J\times\hat{\mathbf z}
+      - U_{e0}\,\hat{\mathbf z}\times\delta\mathbf B, \label{eq:ohm}\\
+  \delta\mathbf B &= \frac{k}{\omega}\,\hat{\mathbf z}\times\mathbf E,
+  \qquad \mathbf J = ik\,\hat{\mathbf z}\times\delta\mathbf B,
+  \qquad \mathbf U_i=\sum_s f_s\mathbf v_s . \label{eq:far}
+\end{align}
+The last term of~\eqref{eq:mom} is the beam's own $\mathbf V_b\times\delta\mathbf B$
+force and the last term of~\eqref{eq:ohm} the electron drift across
+$\delta\mathbf B$. Both are zero order in $V_b$ times first order in the
+perturbation; dropping them breaks Galilean invariance.
+
+\section{Dispersion relation}
+
+With circular components $u_\pm=u_x\pm iu_y$ one has
+$(\hat{\mathbf z}\times\mathbf u)_\pm=\pm i u_\pm$ and
+$(\mathbf u\times\hat{\mathbf z})_\pm=\mp i u_\pm$. Faraday's law gives
+$E_\pm=\mp i(\omega/k)\,b_\pm$ with $b=\delta B$, and~\eqref{eq:mom} gives
+\begin{equation}
+  v_{s\pm} = \pm\frac{\omega-kV_s}{k\,(\omega-kV_s\mp1)}\;b_\pm .
+\end{equation}
+Substituting into~\eqref{eq:ohm} and multiplying by $k$:
+\begin{equation}
+  \boxed{\;
+  -\omega + k f_b V_b = \pm\Big[\,(1-f_b)\frac{\omega}{\omega\mp1}
+     + f_b\,\frac{\omega-kV_b}{\omega-kV_b\mp1} + k^2\Big]\; }
+  \label{eq:disp}
+\end{equation}
+Each sign gives a cubic in $\omega$; the two cubics together are the
+determinant of the full $6\times6$ system, which \texttt{ion\_beam\_dispersion.py}
+builds symbolically. Both forms agree to $10^{-14}$ in all roots.
+
+\paragraph{Checks.}
+\begin{enumerate}
+\item One population at rest ($f_b=0$), lower sign:
+  $\omega^2=k^2(1+\omega)$, the parallel whistler for $\omega>0$; the upper
+  sign gives $\omega^2+k^2\omega-k^2=0$, whose positive root is the
+  ion-cyclotron branch. With $\exp[i(kz-\omega t)]$ and $\omega>0$ the
+  whistler is carried by $B_x-iB_y$, the ion-cyclotron wave by $B_x+iB_y$.
+\item Galilean invariance: at $f_b=1$, \eqref{eq:disp} is the $f_b=0$ relation
+  in $\omega'=\omega-kV_b$. Numerically the roots agree to $3\times10^{-13}$
+  after removing the empty population's decoupled roots
+  ($\omega=\pm1$ or $\omega=kV_b\pm1$).
+\end{enumerate}
+
+\section{Growth rate}
+
+Instability is a complex-conjugate root pair of~\eqref{eq:disp}. The growth
+rate $\gamma(k)=\max\operatorname{Im}\omega$ is computed numerically by
+\texttt{ion\_beam\_dispersion.py}; its output is \texttt{ion\_beam\_dispersion.txt}. For
+$V_b=10\,V_A$, $f_b=0.05$:
+\begin{center}
+\begin{tabular}{rccc}
+ box mode $m$ & $|k|d_i$ & $\gamma/\Omega_{ci}$ & $|\omega_r|/\Omega_{ci}$\\\hline
+ 3 & 0.1005 & 0.2685 & 0.233\\
+ 4 & 0.1340 & 0.2981 & 0.403\\
+ 5 & 0.1675 & 0.2666 & 0.586\\
+\end{tabular}
+\end{center}
+($m$ wavelengths in the box of the verification case
+\texttt{sim/tasks/04\_VERIFICATION/ION\_BEAM\_UNSTABLE}, $L=187.6\,d_i$.)
+For $V_b=2\,V_A$, $f_b=0.1$ no root has $\operatorname{Im}\omega>10^{-12}$ for
+$|k|d_i\le6$: that plasma is stable, and a run of it cannot show growth.
+
+\end{document}

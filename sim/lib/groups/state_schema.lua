@@ -956,7 +956,9 @@ P.CONFIG_SCHEMA_COMMON = {
 --                              flaring jet of a nozzle, a stellar or accretion
 --                              jet with an opening angle; below 1, a converging
 --                              or focused beam. Its instabilities are the
---                              ion/ion beam family, not the cavity expansion of a
+--                              ion/ion beam family (see
+--                              sim/tasks/04_VERIFICATION/ION_BEAM_UNSTABLE for
+--                              the cold-beam one), not the cavity expansion of a
 --                              release, and Rb -- an expansion radius -- does
 --                              not size it.
 --
