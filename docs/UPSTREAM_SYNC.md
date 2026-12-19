@@ -10,9 +10,10 @@ paths. It has removed the AdjointA2 Ohm law and the experimental Pair variants
 AdjointA2 removal exists only here. The verification suite itself came from
 `open-pic-2` branch `feature/verification-suite` and was fast-forwarded into
 upstream `main` on 2026-12-19; the report changes of `31fc72d` followed in
-`7ac8f6e5`, its runner changes in `d6c764b4` and `7f10f72f`. The inflow
-script and the non-finite check of `Measure-GridMetrics.ps1` exist only here,
-and upstream's runner adds three smoke runs the release does not carry. A port
+`7ac8f6e5`, its runner changes in `d6c764b4` and `7f10f72f`, the non-finite
+check of `Measure-GridMetrics.ps1` in `2a48c8af`. The `numpy` reading of the
+inflow script exists only here, and upstream's runner adds three smoke runs
+the release does not carry. A port
 that copies upstream files or
 applies an upstream diff blindly undoes both; the procedure below keeps them.
 
@@ -21,11 +22,11 @@ applies an upstream diff blindly undoes both; the procedure below keeps them.
 | | |
 |---|---|
 | Upstream | `https://github.com/dozzes/open-pic-2.git` |
-| Synced to | `open-pic-2` `main` `7f10f72f` (2026-12-19). Upstream `src/` tree: `4859c39166ad2a47d446efdca52f4ee7b11ff590`, unchanged since `71023f39` (2026-12-14, the `src/core` readability cleanup, verified bit-exact upstream: 12 of 12 variants of `tools/refactor_bitexact/deck.lua`, 40 steps) |
-| Verification suite | upstream `main` since the fast-forward to `095355bf`; `9d63304c` adds the runner's reading of `inf`/`nan` grid values and the `build\` binary first, both already in this repository (`7a1c282`, `31fc72d`); `7ac8f6e5` takes the report changes of `31fc72d` upstream; `1f87aa06` the `OpenPicTools.ps1` changes of `31fc72d` and `8a4f0cd9`; `d6c764b4` and `7f10f72f` the runner of `31fc72d` and `b0702cc5`; `79c3c06e` the measurement of `ION_BEAM_UNSTABLE`, carried here in `cf065131` |
+| Synced to | `open-pic-2` `main` `2a48c8af` (2026-12-19). Upstream `src/` tree: `4859c39166ad2a47d446efdca52f4ee7b11ff590`, unchanged since `71023f39` (2026-12-14, the `src/core` readability cleanup, verified bit-exact upstream: 12 of 12 variants of `tools/refactor_bitexact/deck.lua`, 40 steps) |
+| Verification suite | upstream `main` since the fast-forward to `095355bf`; `9d63304c` adds the runner's reading of `inf`/`nan` grid values and the `build\` binary first, both already in this repository (`7a1c282`, `31fc72d`); `7ac8f6e5` takes the report changes of `31fc72d` upstream; `1f87aa06` the `OpenPicTools.ps1` changes of `31fc72d` and `8a4f0cd9`; `d6c764b4` and `7f10f72f` the runner of `31fc72d` and `b0702cc5`; `79c3c06e` the measurement of `ION_BEAM_UNSTABLE`, carried here in `cf065131`; `2a48c8af` the non-finite check of `Measure-GridMetrics.ps1` of `7a1c282` |
 | Release `src/` tree | `4d86a8264d5ac3145d4b8dbd09299c71b755875a` (after `ccb3f92`; `31fc72d` does not touch `src/`) |
 
-State of each carried path against upstream `7f10f72f`:
+State of each carried path against upstream `2a48c8af`:
 
 | Path | State |
 |---|---|
@@ -37,8 +38,8 @@ State of each carried path against upstream `7f10f72f`:
 | `sim/lib/groups/diag.lua`, `sim/lib/utils.lua`, `sim/lib/verification_diag.lua` | byte-identical to upstream |
 | other flat `sim/lib/*.lua` | byte-identical to upstream; `hybrid_vpic_input.lua` and `q4_fixed_background_lattice.lua` are research libraries and are not carried |
 | `sim/tasks/04_VERIFICATION/` | upstream; every file is byte-identical except the header of `ION_BEAM_UNSTABLE/main.lua`; see [Verification suite](#verification-suite-31fc72d) |
-| `tools/make_verification_report.py`, `tools/verify_inflow_density.py`, `tools/Run-VerificationBenchmarks.ps1`, `tools/Measure-GridMetrics.ps1` | upstream with the release deltas listed in [Verification suite](#verification-suite-31fc72d) |
-| `tools/lib/OpenPicTools.ps1` | byte-identical to upstream |
+| `tools/make_verification_report.py`, `tools/verify_inflow_density.py`, `tools/Run-VerificationBenchmarks.ps1` | upstream with the release deltas listed in [Verification suite](#verification-suite-31fc72d) |
+| `tools/lib/OpenPicTools.ps1`, `tools/Measure-GridMetrics.ps1` | byte-identical to upstream |
 | `sim/tasks/MPI_Tests/*/main.lua` | upstream case body under this repository's header comment |
 
 The 2026-12-14 passes applied `git diff c887cc95 c88637a1` (for `src`,
@@ -52,7 +53,9 @@ the same, and what `095355bf`, `9d63304c` and `7ac8f6e5` brought into upstream
 to `7f10f72f`, again without a port and with the same `src/` tree: the
 upstream commits since `7ac8f6e5` took the release's `OpenPicTools.ps1` and
 runner, and the `ION_BEAM_UNSTABLE` measurement of `79c3c06e` came here in
-`cf065131`. The 2026-12 pass
+`cf065131`. It then moved to `2a48c8af`, which only adds the non-finite
+check of `Measure-GridMetrics.ps1` that the release has had since `7a1c282`.
+The 2026-12 pass
 took the whole upstream tree of the carried paths rather than individual
 commits: the groups schema, the resistive and thermal closures, the paired Ohm
 operators, checkpoint/resume, the split of `sim_loop.cpp` into stage modules,
@@ -73,7 +76,7 @@ git switch -c sync/op2-<topic>
 #    from the recorded upstream baseline. If either hash differs, update the
 #    tables in this file first.
 git rev-parse HEAD:src           # must print 4d86a826...
-git rev-parse <baseline>:src     # must print 4859c391... for <baseline> = 7f10f72f
+git rev-parse <baseline>:src     # must print 4859c391... for <baseline> = 2a48c8af
 
 # 2. What changed upstream in the carried paths.
 git diff --stat <baseline> <new> -- src tests/openpic_tests.cpp tests/fixtures \
@@ -101,7 +104,7 @@ Resolving conflicts in step 3:
   AdjointA2 option, a Pair4 test) is not ported.
 - If upstream changes the checkpoint format, the release format number is
   set by hand: the release is at 5 because its `SolverWorkspace` has no
-  AdjointA2 or Pair4 buffers, while upstream `7f10f72f` writes 4.
+  AdjointA2 or Pair4 buffers, while upstream `2a48c8af` writes 4.
 - Changes to `sim/tasks/04_VERIFICATION/` and the verification tools are
   not in step 3; they are ported by hand from the same upstream diff, as
   described in [Verification suite](#verification-suite-31fc72d).
@@ -203,14 +206,13 @@ held it since 2026-12-19. Against upstream it differs in the header of
 | `LINEAR_ALFVEN`, `ION_BEAM_RESONANT`, `HYBRID_CONDITION_H_GT_CWPI` | deleted; upstream deleted them too |
 | `ION_BEAM_UNSTABLE` | upstream `79c3c06e` case. The earlier shortfall of 15.8 % against linear theory came from the open box: the beam injected fresh at −x resets the mode, so the growth over the whole box falls behind. The case reads the growth on the last wavelength before the fresh beam reaches it and compares it with the linear initial-value solution of the same seed: +1.5 % of γ on the upstream run of 2026-12-17. Its header points to `docs/model/` for the theory and says how to run it by hand (about 8 minutes); the runner leaves it out |
 
-The verification tools differ from upstream `7f10f72f` as follows:
+The verification tools differ from upstream `2a48c8af` as follows:
 
 | File | Delta |
 |---|---|
 | `tools/make_verification_report.py` | the `ion-beam-unstable` handler of upstream `79c3c06e` without its branch for the deleted `ION_BEAM_RESONANT`; the theory files it cites are under `docs/model/`, not `docs/paper/`. Everything else is upstream |
 | `tools/verify_inflow_density.py` | reads the dump with `numpy.genfromtxt`, since the upstream `dat_io` module is not carried |
 | `tools/Run-VerificationBenchmarks.ps1` | without upstream's three smoke runs of cases outside `04_VERIFICATION` (`01_BASELINE` ×2, `03_DIPOLE`), which this repository does not carry, and so without `-TimeSteps`, the shortening of a copied case and the "time not measured" label; the manifest lists the 10 cases of the runner and copies each verbatim. Everything else is upstream |
-| `tools/Measure-GridMetrics.ps1` | fails any expectation, `None` included, when a metric is NaN or infinite (`7a1c282`): a NaN passes every "greater than tolerance" test. Upstream `main` does not have the check yet; the `open-pic-2` working tree had it uncommitted on 2026-12-19 |
 
 No longer deltas, because upstream has them too: the runner's reading of
 `inf`/`nan` grid values and its search for the binary in `build\` first
@@ -221,7 +223,7 @@ node, particle and step counts without `openpic.log`, order 2 when the line
 dump restore and the empty stdin of `OpenPicTools.ps1` (`1f87aa06`); the
 runner's verdict through the report or the inflow script, its progress and time
 estimate, cleanup of passed cases and one indented block per case (`d6c764b4`,
-`7f10f72f`).
+`7f10f72f`); the non-finite check of `Measure-GridMetrics.ps1` (`2a48c8af`).
 
 To port a later change of the suite, take `git diff <baseline> <new>` over
 `sim/tasks/04_VERIFICATION` and the tools above and apply it by hand,
