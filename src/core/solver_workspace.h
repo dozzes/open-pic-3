@@ -17,14 +17,6 @@ struct RawMoments
     DblVector UP_NP;
 };
 
-// Pair4 reconstructs B and n once at a shared midpoint, but bounds the
-// denominator using the densities of the two faces actually coupled there.
-struct OhmPairMidpointSample
-{
-    DblVector magnetic;
-    DblVector density;
-};
-
 // Scratch buffers for the field/electron solvers. Owned by simulate() and
 // passed down by reference. Replaces function-local static vectors, which
 // were never freed, blocked re-entrancy (two runs in one process shared the
@@ -95,27 +87,15 @@ struct SolverWorkspace
     std::vector<DblVector> curl_src_E;
     std::vector<DblVector> curl_src_B;
 
-    // Opt-in edge-adjoint Ohm (AdjointA2, Pair). calc_electric_field fills the
-    // face current with the case's Ohm curl of B, and the paired pass turns it
-    // in place into the projected deposited-minus-Ampere face current; the
-    // edge buffers hold the two perpendicular electric contributions per B
-    // edge. Never allocated by the default Ohm path. Same flat layout as the grid.
+    // Opt-in paired Ohm (ohm_law = Pair). calc_electric_field fills the face
+    // current with the case's Ohm curl of B, and the paired pass turns it in
+    // place into the projected deposited-minus-Ampere face current;
+    // ohm_edge_first collects the face electric field before it is published,
+    // and ohm_face_density holds the face density each pair divides by. Never
+    // allocated by the default Ohm path. Same flat layout as the grid.
     std::vector<DblVector> ohm_face_current;
     std::vector<DblVector> ohm_edge_first;
-    std::vector<DblVector> ohm_edge_second;
-    // One bit per B component: this edge uses A4 in both A and A^T.
-    // Allocated only for order 4; fallback is selected at the edge, never face.
-    std::vector<unsigned char> ohm_edge_cubic;
-    std::vector<DblVector>     ohm_face_inverse_sqrt_density;
-    std::vector<DblVector>     ohm_face_density;
-    // Pair order 4: B_k and n at the four quarter-point classes in the plane
-    // perpendicular to k, indexed on the lower integer B_k lattice node.
-    // A cache entry is shared by the two orientations of every face pair.
-    // Rebuilt before the gather; allocated only when Pair order 4 is used.
-    // Explicitly omitted from format-3 checkpoints and cleared on restore.
-    // Keeping the operands separate avoids dividing by a small reconstructed
-    // density before the symmetric endpoint bound has been applied.
-    std::array<std::vector<OhmPairMidpointSample>, 4> ohm_pair_midpoint_samples;
+    std::vector<DblVector> ohm_face_density;
 
     // The magnetic field as one induction piece found it, kept while the
     // predictor walks B to the middle of that piece so that the piece itself can

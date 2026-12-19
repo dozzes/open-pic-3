@@ -2,7 +2,6 @@
 
 #include "config/config.h"
 #include "core/solver_workspace.h"
-#include "core/hall_spectral_correction.h"
 #include "grid/grid.h"
 
 #include <cmath>
@@ -98,12 +97,7 @@ inline double whistler_tau_limit(double NP, double B, const Config::Parameters& 
 {
     if (!(B > 0.0))
         return std::numeric_limits<double>::infinity();
-    // Q* K Q can increase the spatial operator norm. This conservative factor
-    // is an analytic global bound, not a local nonlinear stability guarantee.
-    const double correction = params.ohm_experimental_spectral_correction ? hall_spectral_correction_norm_squared_bound
-                              : params.ohm_experimental_compatible_curl   ? Constants::pi() * Constants::pi() / 4.0
-                                                                          : 1.0;
-    return whistler_curl_reach(params.magnetic_field_alg) / correction * 4.0 * params.h * params.h * NP * Constants::e()
+    return whistler_curl_reach(params.magnetic_field_alg) * 4.0 * params.h * params.h * NP * Constants::e()
            / (std::sqrt(3.0) * Constants::c() * B);
 }
 

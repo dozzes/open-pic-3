@@ -499,7 +499,7 @@ set at any point before `run(state)`.
 | `field_substeps` | `1` | Field advances per ion half step, an integer or `"auto"` (the smallest count that removes the whistler limit from the ion step) |
 | `field_time_integrator` | engine default | `FieldTimeIntegrator.MidpointPredictorCorrector` or `FieldTimeIntegrator.SSPRK3` |
 | `scatter_alg` | `ScatterAlg.Standard` | Particle shape for deposit and gather: `Standard` (CIC), `NGP` or `TSC` |
-| `ohm_law` | `OhmLaw.Standard` | Spatial form of the motional term of Ohm's law: `OhmLaw.Standard`, `OhmLaw.AdjointA2` or `OhmLaw.Pair`; the last two are experimental |
+| `ohm_law` | `OhmLaw.Standard` | Spatial form of the motional term of Ohm's law: `OhmLaw.Standard` or `OhmLaw.Pair` (the face-pair midpoint operator; with it `scatter_alg = ScatterAlg.Standard` becomes `CompatibleQuadratic`, while `NGP` and `TSC` are kept) |
 | `density_floor` | `0.3` | Smallest density a cell may hold, as a fraction of the background |
 | `density_floor_rule` | `"min_density"` | `"min_density"` (one floor for the run) or `"local_cfl"` (per-cell floor from the Alfvén Courant condition) |
 | `freeze_empty_cell_field` | `true` | Zero E on the faces of a floored cell, which freezes B there |
@@ -518,7 +518,7 @@ The Spitzer controls (`Spitzer_eta_floor_mult`, `Spitzer_eta_ceil_mult`,
 `Spitzer_Te_smooth_passes`, `eta_constant`), the explicit
 `resistive_closure` table, the kappa friction closure (`kappa_friction`,
 `kappa_vacuum_gate`), the curl modifications (`isotropic_curl_enabled`,
-`curl_grid_filter_*`), the experimental Ohm variants (`ohm_experimental_*`)
+`curl_grid_filter_*`), the Pair option `ohm_pair_axial_isotropy`
 and the remaining diagnostics are described in
 [sim/lib/groups/README.md](../sim/lib/groups/README.md). Which of these
 settings may be combined is decided in `Parameters::is_valid`

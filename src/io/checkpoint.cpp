@@ -44,8 +44,11 @@ constexpr char          magic[16]      = "OPENPIC-CKPT-01";
 //    built from (sim_loop.cpp, step 6); so do the held push-stage fields, though
 //    each step refills them before use.
 // 4: current and previous compatible-particle mass deposits are serialized;
-//    derived coupling caches are rebuilt. Earlier formats are rejected.
-constexpr std::uint32_t format_version = 4;
+//    derived coupling caches are rebuilt.
+// 5: the workspace buffers of the removed AdjointA2 and Pair4 operators
+//    (ohm_edge_second, ohm_edge_cubic, ohm_face_inverse_sqrt_density) are gone.
+//    Earlier formats are rejected.
+constexpr std::uint32_t format_version = 5;
 constexpr char          end_marker[8]  = "CKPTEND";
 
 // Files the engine itself appends to, row by row, across steps. The case
@@ -71,24 +74,18 @@ void on_interrupt(int)
 static_assert(std::is_trivially_copyable_v<Cell>, "the grid is written as the bytes of its cells");
 static_assert(std::is_trivially_copyable_v<Particle>, "particles are written as their bytes");
 
-// The 36 buffers in the existing format-3 workspace layout. Some carry a quantity from
+// The 34 buffers of the format-5 workspace layout. Some carry a quantity from
 // one step into the next (electron_energy, joule_energy); the rest are rebuilt
-// before they are read. Keep this serialized sequence unchanged. The four
-// later ohm_pair_midpoint_samples buffers are an explicit rebuild-only exception:
-// Pair4 overwrites every interior cache entry before its gather, and two live
-// endpoints can only refer to interior entries. read() clears these caches
-// after code/config validation. They add no state to format 3.
+// before they are read. Keep this serialized sequence unchanged.
 // The size check still rejects unclassified new workspace members.
 template <class Visit> void for_each_workspace_buffer(SolverWorkspace& w, Visit&& visit)
 {
-    // ion_push_E is also rebuild-only: every trial/accepted particle field is
+    // ion_push_E is rebuild-only: every trial/accepted particle field is
     // evaluated by calc_electric_field after restart, before the scope reads it.
-    static_assert(sizeof(SolverWorkspace) == (36 + 4 + 1 + 1) * sizeof(std::vector<double>),
+    static_assert(sizeof(SolverWorkspace) == (34 + 1) * sizeof(std::vector<double>),
                   "SolverWorkspace gained or lost a member: classify its checkpoint/rebuild behavior");
-    static_assert(sizeof(w.ohm_pair_midpoint_samples) == 4 * sizeof(std::vector<double>),
-                  "the four Pair4 midpoint caches are the explicit format-3 exclusion");
     static_assert(sizeof(w.ion_push_E) == sizeof(std::vector<double>),
-                  "ion_push_E is the additional rebuild-only format-3 exclusion");
+                  "ion_push_E is the rebuild-only exclusion");
     visit(w.deposited_face_momentum, "deposited_face_momentum");
     visit(w.previous_deposit, "previous_deposit");
     visit(w.previous_mass_deposit, "previous_mass_deposit");
@@ -114,9 +111,6 @@ template <class Visit> void for_each_workspace_buffer(SolverWorkspace& w, Visit&
     visit(w.curl_src_B, "curl_src_B");
     visit(w.ohm_face_current, "ohm_face_current");
     visit(w.ohm_edge_first, "ohm_edge_first");
-    visit(w.ohm_edge_second, "ohm_edge_second");
-    visit(w.ohm_edge_cubic, "ohm_edge_cubic");
-    visit(w.ohm_face_inverse_sqrt_density, "ohm_face_inverse_sqrt_density");
     visit(w.ohm_face_density, "ohm_face_density");
     visit(w.b_at_piece_start, "b_at_piece_start");
     visit(w.te_smooth, "te_smooth");
@@ -619,13 +613,6 @@ index_t read(const RunState& state, const std::string& fingerprint)
     if (saved_fingerprint != fingerprint)
         refuse_changed_configuration(saved_fingerprint, fingerprint);
 
-    // Initial case construction may already have filled these derived caches.
-    // Format 3 carries no bytes for them; Pair4 rebuilds all readable entries
-    // from the restored grid before use, even when this workspace is reused.
-    for (auto& cache : state.workspace.ohm_pair_midpoint_samples) {
-        cache.clear();
-        cache.shrink_to_fit();
-    }
     state.workspace.ion_push_E.clear();
     read_grid(in, state.grid);
     state.particles.load_state(in);

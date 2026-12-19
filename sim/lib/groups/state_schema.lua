@@ -157,11 +157,11 @@ local P = {}
 -- applied once per ion step after the corrector, outside the curls entirely, so
 -- it combines with either curl modification and with either field solver, and
 -- its own stability limit is written against the ion step rather than the field
--- substep. The experimental edge-adjoint/pair operators and the synchronized
--- `save_energy_budget` ledger require hyper_resistivity=0, as well as cold
--- eta=kappa=chi=0, serial Boris, ordinary unfiltered FDTD and
--- MidpointPredictorCorrector. Their native guards remain authoritative;
--- measuring W_hyper_delta does not extend the ledger's supported models.
+-- substep. The synchronized `save_energy_budget` ledger requires
+-- hyper_resistivity=0, as well as cold eta=kappa=chi=0, serial Boris, ordinary
+-- unfiltered FDTD and MidpointPredictorCorrector. Its native guards remain
+-- authoritative; measuring W_hyper_delta does not extend the ledger's supported
+-- models.
 --
 -- Identity is ONE table: which ion species a population consists of and how it
 -- is sampled by macroparticles is asked in the same words of a beam and of the
@@ -406,65 +406,45 @@ P.SCHEMA = {
     --                      B through a two-point average along ONE axis, and
     --                      that single direction is the order-h^2 four-fold
     --                      seed the causal study traced.
-    --   OhmLaw.AdjointA2   mutually adjoint face/edge transfers, so the spatial
-    --                      work sum((Jdep-Jcurl)*E) is zero before boundary
-    --                      callbacks. A spatial identity, not a time-discrete
-    --                      energy guarantee.
-    --   OhmLaw.Pair        AdjointA2 plus the symmetric pair midpoint: the two
-    --                      coupled current components read one shared density
-    --                      and magnetic field between them, so their work on
-    --                      each other cancels in exact arithmetic; floating-
-    --                      point evaluation leaves roundoff in the work sum.
+    --   OhmLaw.Pair        the symmetric pair midpoint: the two coupled current
+    --                      components read one shared density and magnetic
+    --                      field between them, so their work on each other
+    --                      cancels in exact arithmetic and the spatial work
+    --                      sum((Jdep-Jcurl)*E) is zero before boundary
+    --                      callbacks; floating-point evaluation leaves roundoff
+    --                      in the work sum. A spatial identity, not a
+    --                      time-discrete energy guarantee. Under Pair the
+    --                      particle shape ScatterAlg.Standard becomes
+    --                      CompatibleQuadratic; NGP and TSC are kept.
     --
-    -- Standard remains the default. The other two are the causal
-    -- experiment of series 40-43 and neither may become the default before the
-    -- spatial convergence says which one a refined grid agrees with. Both
-    -- replace only the motional term: the pressure and resistive terms, and the
-    -- heat the latter hands the electrons, are Standard's, and the current is
-    -- formed with the curl the case chose (plain, isotropic or filtered). The
-    -- one refusal left is `ohm_face_B_isotropic_enabled`, which smooths a face
-    -- average of B that neither of them takes. The work identity covers the
-    -- motional term only; the energy ledgers keep their own, narrower list.
+    -- Standard remains the default. Pair replaces only the motional term: the
+    -- pressure and resistive terms, and the heat the latter hands the
+    -- electrons, are Standard's, and the current is formed with the curl the
+    -- case chose (plain, isotropic or filtered). The one refusal is
+    -- `ohm_face_B_isotropic_enabled`, which smooths a face average of B that
+    -- Pair does not take. The work identity covers the motional term only; the
+    -- energy ledgers keep their own, narrower list.
+    --
+    -- The AdjointA2 law and the experimental Pair variants (order 4, order 10
+    -- with the compatible curl, the Hall spectral correction, the A2 density
+    -- split) are not part of this release; a case that names one of them is
+    -- stopped with a message saying so (REMOVED_OHM_FIELDS below).
     { name = "ohm_law",                       default = nil },
 
-    -- EXPERIMENTAL OHM VARIANTS. Retain the distinct operators and their
-    -- controls for reproducibility. Their presence in the interface does not
-    -- establish accuracy for other initial conditions or resolved scales.
-    --
-    -- The first two are variants OF `OhmLaw.AdjointA2`: Standard has no paired
-    -- stencil for either to reshape, and Pair is by definition the plain A2
-    -- stencil plus the midpoint, so under any other law each would describe an
-    -- operator that did not run. They also exclude each other.
-    --
-    -- Order of the paired face/edge interpolation -- 2 or 4, and NOT the order
-    -- of the Yee curl. Order 4 has negative interpolation weights; in the
-    -- sharp initial condition of series 39 it multiplied initial electric
-    -- m=4 by 11.14. That result does not exclude its use on smooth profiles.
-    { name = "ohm_experimental_interpolation_order", default = 2 },
-    -- Symmetric face-density normalization around the paired A2 stencil.
-    -- Tested in short initial and frozen late-profile controls; those do not
-    -- establish improvement over a full cavity evolution. See
-    -- docs/q4/results/Q4_Initial_Electric_Seed_2026-09-17.md.
-    { name = "ohm_experimental_density_split", default = false },
-    -- Pair order 2: B in the shared pair coefficient also takes the two
-    -- neighbouring edges along its own axis, weights 1/6, 2/3, 1/6. With the
-    -- pair point at q=1/3 this makes the second-order transport error
-    -- isotropic for any direction of B (docs/paper/check_pair2_3d_error.py).
-    -- Whistler dispersion about a uniform field is unchanged. Not yet run.
+    -- Pair: B in the shared pair coefficient also takes the two neighbouring
+    -- edges along its own axis, weights 1/6, 2/3, 1/6. With the pair point at
+    -- q=1/3 this makes the second-order transport error isotropic for any
+    -- direction of B (docs/paper/check_pair2_3d_error.py). Whistler
+    -- dispersion about a uniform field is unchanged. Not yet run.
     { name = "ohm_pair_axial_isotropy", default = false },
-    -- Q* Pair4 Q; periodic bits x=1,y=2,z=4. Unset axes use zero padding.
-    { name = "ohm_experimental_spectral_correction", default = false },
-    { name = "ohm_experimental_compatible_curl", default = false },
-    { name = "ohm_spectral_periodic_axes", default = 0 },
-    -- The third one stands apart from the two above: it is a competing remedy
-    -- to the laws rather than a variant of one. A transverse pass over the
-    -- magnetic field that the motional term reads at a face, which makes the
-    -- leading interpolation remainder isotropic in the relevant coordinate
-    -- plane for smooth fields. This is not isotropy of the full PIC scheme.
-    -- It reshapes the same interpolation the
-    -- non-standard laws replace, so it works only under `OhmLaw.Standard` and
-    -- the other two refuse it. Its name is the one the main working copy uses
-    -- for the same field, and it is deliberately left unchanged there.
+    -- A competing remedy to Pair rather than a variant of it. A transverse
+    -- pass over the magnetic field that the motional term reads at a face,
+    -- which makes the leading interpolation remainder isotropic in the
+    -- relevant coordinate plane for smooth fields. This is not isotropy of the
+    -- full PIC scheme. It reshapes the same interpolation Pair replaces, so it
+    -- works only under `OhmLaw.Standard` and Pair refuses it. Its name is the
+    -- one the main working copy uses for the same field, and it is
+    -- deliberately left unchanged there.
     { name = "ohm_face_B_isotropic_enabled",  default = nil },
 
     -- THE CURL. A setting of its own, asked separately from the law and from
@@ -1249,18 +1229,58 @@ local function validate_group(group, index)
     end
 end
 
--- The four names a deck used for Ohm's law before `ohm_law` replaced them,
--- each paired with the field it now belongs to. A deck written against the
--- older library states them, and every one of them is a name this schema no
--- longer knows, so without this translation such a deck would stop on
--- "unrecognized field" -- a message that says the deck is wrong rather than
--- that it is old. Translating them instead keeps the runs of series 37-43
--- reproducible from their own decks.
+-- The fields of the Ohm variants removed from this release, each with what a
+-- deck that names it should do instead. Without this table such a deck would
+-- stop on "unrecognized field" -- a message that says the deck is wrong rather
+-- than that the operator it asks for is gone. Every name is refused whatever
+-- its value, including the one that used to mean Pair's own behaviour: a
+-- field that no longer acts must not be read as if it did.
+local REMOVED_OHM_FIELDS = {
+    ohm_experimental_interpolation_order =
+        "selected the order of the paired transfer; only order 2 remains, and it is what "
+        .. "OhmLaw.Pair runs. Delete the line.",
+    ohm_experimental_density_split =
+        "was a variant of OhmLaw.AdjointA2, which is removed. Delete the line.",
+    ohm_experimental_spectral_correction =
+        "selected the Hall spectral correction of Pair order 4, which is removed. Delete the line.",
+    ohm_experimental_compatible_curl =
+        "selected the compatible Hall curl of Pair order 10, which is removed. Delete the line.",
+    ohm_spectral_periodic_axes =
+        "set the periodic axes of the removed spectral and compatible-curl variants. Delete the line.",
+    ohm_edge_interpolation_order =
+        "is the retired name of the removed ohm_experimental_interpolation_order; only order 2 "
+        .. "remains, and it is what OhmLaw.Pair runs. Delete the line.",
+    ohm_edge_density_split_enabled =
+        "is the retired name of the removed A2 density split. Delete the line.",
+}
+
+local function reject_removed_ohm_fields(state)
+    local stated = {}
+    for name in pairs(REMOVED_OHM_FIELDS) do
+        if state[name] ~= nil then stated[#stated + 1] = name end
+    end
+    if #stated == 0 then return end
+    table.sort(stated)
+    local lines = {}
+    for _, name in ipairs(stated) do
+        lines[#lines + 1] = string.format("  state.%s = %s %s",
+            name, tostring(state[name]), REMOVED_OHM_FIELDS[name])
+    end
+    error("This deck names Ohm variants that were removed from the release (AdjointA2, "
+        .. "Pair order 4 and 10, the Hall spectral correction, the A2 density split). The "
+        .. "release keeps OhmLaw.Standard and OhmLaw.Pair.\n" .. table.concat(lines, "\n"), 0)
+end
+
+-- The two names a deck used for Ohm's law before `ohm_law` replaced them. A
+-- deck written against the older library states them, and both are names this
+-- schema no longer knows, so without this translation such a deck would stop
+-- on "unrecognized field" -- a message that says the deck is wrong rather than
+-- that it is old. Translating them instead keeps the Standard and Pair runs of
+-- series 37-43 reproducible from their own decks. The combination that meant
+-- AdjointA2 (adjoint on, pair off) is refused: that law is removed.
 local RETIRED_OHM_FIELDS = {
     ohm_edge_adjoint_enabled     = "ohm_law",
     ohm_pair_midpoint_enabled    = "ohm_law",
-    ohm_edge_interpolation_order = "ohm_experimental_interpolation_order",
-    ohm_edge_density_split_enabled = "ohm_experimental_density_split",
 }
 
 -- Rewrites retired fields in place. Without an explicit law, omitted legacy
@@ -1276,8 +1296,7 @@ local function translate_retired_ohm_fields(state)
     table.sort(stated)
 
     local adjoint, pair = state.ohm_edge_adjoint_enabled, state.ohm_pair_midpoint_enabled
-    for _, name in ipairs({ "ohm_edge_adjoint_enabled", "ohm_pair_midpoint_enabled",
-                            "ohm_edge_density_split_enabled" }) do
+    for _, name in ipairs({ "ohm_edge_adjoint_enabled", "ohm_pair_midpoint_enabled" }) do
         if state[name] ~= nil and type(state[name]) ~= "boolean" then
             error(string.format(
                 "state.%s is the retired name of an on/off flag, so it can only be true or false; "
@@ -1285,8 +1304,7 @@ local function translate_retired_ohm_fields(state)
                 name, tostring(state[name]), RETIRED_OHM_FIELDS[name]), 0)
         end
     end
-    local names = { [OhmLaw.Standard] = "OhmLaw.Standard", [OhmLaw.AdjointA2] = "OhmLaw.AdjointA2",
-                    [OhmLaw.Pair] = "OhmLaw.Pair" }
+    local names = { [OhmLaw.Standard] = "OhmLaw.Standard", [OhmLaw.Pair] = "OhmLaw.Pair" }
     local law = state.ohm_law
     if law ~= nil then
         -- Do not infer a replacement for an invalid explicit law. The common
@@ -1310,27 +1328,48 @@ local function translate_retired_ohm_fields(state)
             .. "state.ohm_edge_adjoint_enabled false or omitted (its old default was false). "
             .. "The old operator required both flags true. Write state.ohm_law = OhmLaw.Pair "
             .. "without the retired flags if the pair operator is intended.", 0)
+    elseif adjoint and not pair then
+        error("This deck sets state.ohm_edge_adjoint_enabled = true without "
+            .. "state.ohm_pair_midpoint_enabled, which selected the AdjointA2 law. AdjointA2 was "
+            .. "removed from the release; the release keeps OhmLaw.Standard and OhmLaw.Pair. "
+            .. "Write state.ohm_law = OhmLaw.Pair (or OhmLaw.Standard) without the retired flags.", 0)
     else
-        state.ohm_law = (pair and OhmLaw.Pair)
-            or (adjoint and OhmLaw.AdjointA2) or OhmLaw.Standard
-    end
-    for _, retired in ipairs({ "ohm_edge_interpolation_order", "ohm_edge_density_split_enabled" }) do
-        local current = RETIRED_OHM_FIELDS[retired]
-        if state[retired] ~= nil then
-            if state[current] ~= nil and state[current] ~= state[retired] then
-                error(string.format(
-                    "This deck states the same experimental variant twice and the two disagree: "
-                    .. "state.%s says %s, state.%s says %s. Delete the retired name.",
-                    retired, tostring(state[retired]), current, tostring(state[current])), 0)
-            end
-            state[current] = state[retired]
-        end
+        state.ohm_law = pair and OhmLaw.Pair or OhmLaw.Standard
     end
     for retired in pairs(RETIRED_OHM_FIELDS) do state[retired] = nil end
     print(string.format(
         "NOTE: this deck names Ohm's law by its retired fields (%s). They were read as "
         .. "state.ohm_law = %s, which is the operator the run uses and the one written to "
         .. "lua_params.txt.", table.concat(stated, ", "), names[state.ohm_law] or "OhmLaw.Standard"))
+end
+
+-- The law is ONE value, so the rules are few: the value is a law, and the one
+-- Pair-only option belongs to Pair. The engine repeats them in
+-- validate_ohm_edge_adjoint_parameters so a script that writes pic_parameters
+-- directly meets them too; here they are caught before the grid is allocated,
+-- with the state field named, and with the reason the combination cannot be
+-- run rather than the rule alone -- a refusal a case author cannot act on is a
+-- refusal they will work around.
+local function validate_ohm_law(state)
+    if state.ohm_law ~= nil and state.ohm_law ~= OhmLaw.Standard and state.ohm_law ~= OhmLaw.Pair then
+        error(string.format(
+            "state.ohm_law selects which spatial form of Ohm's law the run uses, and the solver "
+            .. "has two: OhmLaw.Standard (the production operator) and OhmLaw.Pair. This deck "
+            .. "gives %s, which names neither of them (AdjointA2, once the value 1, was removed "
+            .. "from the release).",
+            tostring(state.ohm_law)), 0)
+    end
+    if state.ohm_pair_axial_isotropy ~= nil and type(state.ohm_pair_axial_isotropy) ~= "boolean" then
+        error(string.format(
+            "state.ohm_pair_axial_isotropy turns the axial weights of the pair coefficient "
+            .. "on or off, so it can only be true or false; this deck gives %s.",
+            tostring(state.ohm_pair_axial_isotropy)), 0)
+    end
+    if state.ohm_pair_axial_isotropy and state.ohm_law ~= OhmLaw.Pair then
+        error("state.ohm_pair_axial_isotropy adds axial weights to B in the shared coefficient "
+            .. "of the face pair, so it requires state.ohm_law = OhmLaw.Pair. Standard has no "
+            .. "face pair.", 0)
+    end
 end
 
 -- Validates `state` in place: fills in defaults and reports every problem of
@@ -1341,115 +1380,14 @@ end
 function P.validate(state)
     unknown_fields = {}
 
+    reject_removed_ohm_fields(state)
     require("resistive_closure").validate_input(state)
     translate_retired_ohm_fields(state)
     validate_against(state, P.SCHEMA, "state")
     collect_unknown(state, KNOWN_TOP, "state")
     validate_magnetic_field(state)
 
-    -- The law is ONE value, so what used to be eight rules over four flags is
-    -- four rules: the value is a law, each experimental variant belongs to the
-    -- law it varies, and the two variants exclude each other. The engine
-    -- repeats these in validate_ohm_edge_adjoint_parameters so a script that
-    -- writes pic_parameters directly meets them too; here they are caught
-    -- before the grid is allocated, with the state field named, and with the
-    -- reason the combination cannot be run rather than the rule alone -- a
-    -- refusal a case author cannot act on is a refusal they will work around.
-    if state.ohm_law ~= nil and state.ohm_law ~= OhmLaw.Standard
-        and state.ohm_law ~= OhmLaw.AdjointA2 and state.ohm_law ~= OhmLaw.Pair then
-        error(string.format(
-            "state.ohm_law selects which spatial form of Ohm's law the run uses, and the solver "
-            .. "has three: OhmLaw.Standard (the production operator), OhmLaw.AdjointA2 or "
-            .. "OhmLaw.Pair. This deck gives %s, which names none of them.",
-            tostring(state.ohm_law)), 0)
-    end
-    local experimental_law_ok = state.ohm_law == OhmLaw.AdjointA2
-    if state.ohm_experimental_interpolation_order ~= 2
-        and state.ohm_experimental_interpolation_order ~= 4
-        and not (state.ohm_experimental_interpolation_order == 10 and state.ohm_experimental_compatible_curl) then
-        error(string.format(
-            "state.ohm_experimental_interpolation_order selects 2 or 4 for the existing paired "
-            .. "laws; order 10 is reserved for ohm_experimental_compatible_curl. This deck asks "
-            .. "for %s, for which no stencil exists.",
-            tostring(state.ohm_experimental_interpolation_order)), 0)
-    end
-    if state.ohm_experimental_interpolation_order == 4
-        and not experimental_law_ok and state.ohm_law ~= OhmLaw.Pair then
-        error("The experimental order 4 transfer requires OhmLaw.AdjointA2 or OhmLaw.Pair. "
-            .. "For Pair it selects the fourth-order shared midpoint reconstruction. "
-            .. "Standard has no paired transfer to reweight.", 0)
-    end
-    if type(state.ohm_experimental_density_split) ~= "boolean" then
-        error(string.format(
-            "state.ohm_experimental_density_split turns the symmetric face-density normalization "
-            .. "on or off, so it can only be true or false; this deck gives %s.",
-            tostring(state.ohm_experimental_density_split)), 0)
-    end
-    if type(state.ohm_pair_axial_isotropy) ~= "boolean" then
-        error(string.format(
-            "state.ohm_pair_axial_isotropy turns the axial weights of the pair coefficient "
-            .. "on or off, so it can only be true or false; this deck gives %s.",
-            tostring(state.ohm_pair_axial_isotropy)), 0)
-    end
-    if state.ohm_pair_axial_isotropy
-        and (state.ohm_law ~= OhmLaw.Pair or state.ohm_experimental_interpolation_order ~= 2
-             or state.ohm_experimental_spectral_correction or state.ohm_experimental_compatible_curl) then
-        error("state.ohm_pair_axial_isotropy adds axial weights to B in the shared coefficient "
-            .. "of the second-order face pair, so it requires state.ohm_law = OhmLaw.Pair with "
-            .. "state.ohm_experimental_interpolation_order = 2. Standard and AdjointA2 have no "
-            .. "face pair, and the order 4, spectral and compatible-curl variants build their "
-            .. "coefficient by other reconstructions.", 0)
-    end
-    if state.ohm_experimental_density_split and not experimental_law_ok then
-        error("The symmetric face-density normalization is a variant of the adjoint A2 stencil -- "
-            .. "it changes how that paired transfer divides by density -- so it can only be asked "
-            .. "for together with state.ohm_law = OhmLaw.AdjointA2. Under OhmLaw.Standard there "
-            .. "is no paired transfer to normalize, and OhmLaw.Pair already shares one density "
-            .. "between the two coupled components.", 0)
-    end
-    if state.ohm_experimental_density_split
-        and state.ohm_experimental_interpolation_order == 4 then
-        error("The symmetric face-density normalization and the order 4 interpolation both rewrite "
-            .. "the weights of the same paired transfer, and the solver has no branch that applies "
-            .. "one on top of the other, so a deck asking for both would run neither as it reads. "
-            .. "Each was measured on its own; ask for one of them.", 0)
-    end
-
-    if type(state.ohm_experimental_compatible_curl) ~= "boolean" then
-        error("state.ohm_experimental_compatible_curl must be boolean", 0)
-    end
-    if state.ohm_experimental_compatible_curl then
-        if state.ohm_law ~= OhmLaw.Pair or state.ohm_experimental_interpolation_order ~= 10
-            or state.ohm_spectral_periodic_axes ~= 7 or state.ohm_experimental_spectral_correction
-            or state.ohm_experimental_density_split then
-            error("Compatible Hall curl requires Pair/order10, all three periodic axes and no other Ohm correction", 0)
-        end
-        if state.magnetic_field_alg ~= MagneticFieldAlg.FDTD or state.electrons ~= "cold"
-            or state.isotropic_curl_enabled or (state.curl_grid_filter_strength or 0) ~= 0
-            or state.ohm_face_B_isotropic_enabled or state.use_filtering
-            or (state.resistivity or 0) ~= 0 or (state.kappa_friction or 0) ~= 0
-            or (state.hyper_resistivity or 0) ~= 0 or state.save_energy_budget then
-            error("Compatible Hall curl requires cold FDTD, zero dissipation, no filters, and the legacy energy ledger disabled", 0)
-        end
-    end
-    if type(state.ohm_experimental_spectral_correction) ~= "boolean" then
-        error("state.ohm_experimental_spectral_correction must be boolean", 0)
-    end
-    local axes = state.ohm_spectral_periodic_axes
-    if type(axes) ~= "number" or axes ~= math.floor(axes) or axes < 0 or axes > 7 then
-        error("state.ohm_spectral_periodic_axes must be an integer bit mask 0..7", 0)
-    end
-    if state.ohm_experimental_spectral_correction then
-        if state.ohm_law ~= OhmLaw.Pair or state.ohm_experimental_interpolation_order ~= 4 then
-            error("Hall spectral correction requires OhmLaw.Pair with interpolation order 4", 0)
-        end
-        if state.magnetic_field_alg ~= MagneticFieldAlg.FDTD or state.isotropic_curl_enabled
-            or (state.curl_grid_filter_strength or 0) ~= 0 or state.ohm_face_B_isotropic_enabled then
-            error("Hall spectral correction requires ordinary FDTD Yee curls and no curl/face-B filters", 0)
-        end
-    elseif axes ~= 0 and not state.ohm_experimental_compatible_curl then
-        error("state.ohm_spectral_periodic_axes requires ohm_experimental_spectral_correction", 0)
-    end
+    validate_ohm_law(state)
 
     warn_enum(state, "electrons", { "cold", "thermal", "isothermal" }, "state")
     if (state.electrons == "isothermal") ~= (state.electron_temperature_eV ~= nil) then

@@ -23,11 +23,13 @@ enum class MagneticFieldAlg { FDTD = 0, PSTD };
 enum class FieldTimeIntegrator { MidpointPredictorCorrector = 0, SSPRK3 };
 
 // Which spatial form of Ohm's law the run uses. One choice rather than several
-// booleans that must agree: the three values are the three operators that
-// exist, and a case states which one it means instead of assembling it out of
+// booleans that must agree: the two values are the two operators that exist,
+// and a case states which one it means instead of assembling it out of
 // switches whose illegal combinations then have to be refused one by one.
 // Parameters::ohm_law carries what each value does and which is production.
-enum class OhmLaw { Standard = 0, AdjointA2, Pair };
+// The value 1 named AdjointA2, removed from the release; Pair keeps 2 so that
+// a law printed or stored by number means the same operator as before.
+enum class OhmLaw { Standard = 0, Pair = 2 };
 
 // Closure choice is independent of the spatial Ohm operator. Legacy preserves
 // the priority of old decks; explicit zero coefficients never select a fallback.
@@ -209,16 +211,14 @@ class Config
 
         // Which parts of the Ohm operator each call site needs, asked of the
         // one choice rather than of separate flags. `ohm_law` is the setting; a
-        // solver asks the question that belongs to it. Only the two implemented
-        // non-standard laws enter this path; unknown enum values are rejected
-        // by validate_ohm_edge_adjoint_parameters before a field calculation.
+        // solver asks the question that belongs to it. Unknown enum values are
+        // rejected by validate_ohm_edge_adjoint_parameters before a field
+        // calculation.
         //
-        // The adjoint path is BOTH non-Standard laws, since Pair is AdjointA2
-        // with one further symmetry; the pair midpoint is Pair alone.
-        bool ohm_edge_adjoint() const noexcept
-        {
-            return ohm_law == OhmLaw::AdjointA2 || ohm_law == OhmLaw::Pair;
-        }
+        // The paired (edge-adjoint) path and the pair midpoint are both Pair
+        // alone; the two questions are kept apart because their call sites
+        // ask different things of the law.
+        bool ohm_edge_adjoint() const noexcept { return ohm_law == OhmLaw::Pair; }
         bool ohm_pair_midpoint() const noexcept { return ohm_law == OhmLaw::Pair; }
 
         // The default Pair2 particle operator needs this basis and its mass.
@@ -226,9 +226,7 @@ class Config
         // Resolve before logging, configuration locks and checkpoint identity.
         void resolve_particle_operator()
         {
-            if (ohm_pair_midpoint() && scatter_alg == ScatterAlg::Standard
-                && ohm_experimental_interpolation_order == 2
-                && !ohm_experimental_spectral_correction && !ohm_experimental_compatible_curl)
+            if (ohm_pair_midpoint() && scatter_alg == ScatterAlg::Standard)
                 scatter_alg = ScatterAlg::CompatibleQuadratic;
             if (scatter_alg == ScatterAlg::CompatibleQuadratic && use_filtering)
                 throw std::invalid_argument("CompatibleQuadratic requires unfiltered deposited sources; a boundary-compatible mass filter is not implemented");
@@ -544,57 +542,25 @@ class Config
         //               is what leaves an order-h^2 remainder with a four-fold
         //               angular symmetry, which is the m=4 seed the causal study
         //               traced (docs/q4/Q4_Causal_Analysis_2026-09-10.md, sec. 4-5).
-        //   AdjointA2   mutually adjoint face/edge transfers, so that
-        //               sum((Jdep-Jcurl)*E) is zero before boundary callbacks.
-        //               A spatial work identity, not a full time-discrete
-        //               energy guarantee.
-        //   Pair        AdjointA2 plus the symmetric pair midpoint: the two
-        //               coupled current components read one shared density and
-        //               magnetic field at the midpoint between them, so their
-        //               work on each other cancels in exact arithmetic.
+        //   Pair        the symmetric pair midpoint: the two coupled current
+        //               components read one shared density and magnetic field
+        //               at the midpoint between them, so their work on each
+        //               other cancels in exact arithmetic; sum((Jdep-Jcurl)*E)
+        //               is zero before boundary callbacks. A spatial work
+        //               identity, not a full time-discrete energy guarantee.
         //               Floating-point evaluation leaves roundoff in the sum.
-        //               This is the candidate series 40 measured.
+        //               With Pair, resolve_particle_operator turns the default
+        //               particle operator into CompatibleQuadratic.
         //
-        // Standard remains the default production operator. The other two are
-        // causal experiments under test; neither may be made the default until
-        // the spatial convergence of series 41 says which one a refined grid
-        // agrees with.
+        // Standard remains the default production operator.
         OhmLaw          ohm_law = OhmLaw::Standard;
 
-        // EXPERIMENTAL Ohm variants retained with their controls for
-        // reproducibility; see the experimental block in state_schema.lua.
-        // Order 4 supports AdjointA2 and the fourth-order midpoint Pair transfer.
-        // Density splitting is only an A2 variant and excludes order 4.
-        // The face-B pass below is the reverse: a
-        // variant of Standard's face average, refused under AdjointA2 and Pair.
-        //
-        // Order of the paired face/edge interpolation, not of the Yee curl.
-        // Order 4 has negative weights; on the sharp initial condition of
-        // series 39 the A2 variant multiplied initial electric m=4 by 11.14.
-        // Pair+order4 instead reconstructs one shared B/n at each pair midpoint
-        // to fourth order, with symmetric lower-order coefficient fallback
-        // where the cubic footprint/density is inadmissible. Default is order2.
-        // 10 is reserved for the periodic compatible-curl experiment.
-        int             ohm_experimental_interpolation_order = 2;
-        // Symmetric face-density normalization around the paired A2 stencil.
-        // Evaluated in initial and frozen late-profile controls; a benefit
-        // over the full cavity evolution has not been established.
-        bool            ohm_experimental_density_split = false;
-        // Pair order 2: B in the shared pair coefficient also takes the two
+        // Pair: B in the shared pair coefficient also takes the two
         // neighbouring edges along its own axis, weights 1/6, 2/3, 1/6. With
         // q=1/3 the second-order transport error becomes isotropic for any
         // direction of B (symbol: docs/paper/check_pair2_3d_error.py). Whistler
         // dispersion about a uniform field is unchanged. Not yet run on a case.
         bool            ohm_pair_axial_isotropy = false;
-        // Experimental full-W congruence Q* Pair4 Q. Ordinary Yee curls remain.
-        // Periodic bits select independent interior tiles; other axes use
-        // zero embedding/restriction on a doubled FFT tile.
-        bool            ohm_experimental_spectral_correction = false;
-        // Periodic all-live C=P_Y C10 with its exact adjoint and Pair10.
-        // Experimental spatial operator; the legacy time-energy ledger is
-        // not a diagnostic for this modified curl.
-        bool            ohm_experimental_compatible_curl = false;
-        int             ohm_spectral_periodic_axes = 0; // x=1, y=2, z=4
         bool            ohm_face_B_isotropic_enabled = false; // A transverse pass
                                         // over the magnetic field that the motional term of Ohm's
                                         // law needs at a face. That field is carried there by a
@@ -727,12 +693,7 @@ class Config
         void set_isotropic_curl_weight(double val) { isotropic_curl_weight = val; }
         void set_ohm_face_B_isotropic_enabled(bool val) { ohm_face_B_isotropic_enabled = val; }
         void set_ohm_law(OhmLaw val) { ohm_law = val; }
-        void set_ohm_experimental_interpolation_order(int val) { ohm_experimental_interpolation_order = val; }
-        void set_ohm_experimental_density_split(bool val) { ohm_experimental_density_split = val; }
         void set_ohm_pair_axial_isotropy(bool val) { ohm_pair_axial_isotropy = val; }
-        void set_ohm_experimental_spectral_correction(bool val) { ohm_experimental_spectral_correction = val; }
-        void set_ohm_experimental_compatible_curl(bool val) { ohm_experimental_compatible_curl = val; }
-        void set_ohm_spectral_periodic_axes(int val) { ohm_spectral_periodic_axes = val; }
         void set_curl_grid_filter_strength(double val) { curl_grid_filter_strength = val; }
         void set_curl_grid_filter_passes(int val) { curl_grid_filter_passes = val; }
         void set_curl_grid_filter_sites(CurlFilterSites val) { curl_grid_filter_sites = val; }

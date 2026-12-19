@@ -467,7 +467,7 @@ SimulationOutcome simulate(Grid& grid, Particles& particles)
     // The case validator's answer per particle slot, asked once a step by the
     // trial pass and reused by the push.
     std::vector<ValidatorAnswer> validator_answers;
-    // Pair/A2 share a physical deposited electron flux and thermal coupling.
+    // Pair uses the physical deposited electron flux and thermal coupling.
     const bool          paired_thermal = params.ohm_edge_adjoint() && params.electron_energy_evolves();
     std::vector<double> electron_energy_before_transport;
 

@@ -4,7 +4,6 @@
 #include "core/field_stage_diagnostics.h"
 #include "core/field_energy_budget.h"
 #include "core/ohm_edge_adjoint.h"
-#include "core/compatible_hall_curl.h"
 #include "io/io_utilities.h"
 
 #define _USE_MATH_DEFINES
@@ -90,77 +89,11 @@ FlatField flat_field(const Grid& grid, const std::vector<DblVector>& data)
     return {data, grid.size_y(), grid.size_z()};
 }
 
-// The new compatible curl is defined on the all-live periodic interior tile.
-// Refuse a held mask before publishing either UE, E or B: projecting a curl
-// and subsequently dropping held magnetic components would destroy div(C)=0.
-void require_compatible_grid(const Grid& grid, const Config::Parameters& params)
+// The cell below face `axis` of n: the face's electron density is the mean of
+// the two cells' densities.
+const Cell& electron_lower(const Grid& grid, Node n, int axis)
 {
-    validate_ohm_edge_adjoint_parameters(params);
-    if (grid.size_x() < 3 || grid.size_y() < 3 || grid.size_z() < 3 || grid.step() != params.h || !(params.h > 0)
-        || !std::isfinite(params.h))
-        throw std::invalid_argument("compatible Hall curl requires an interior tile and matching positive h");
-    for (index_t n = 0; n < grid.raw_size(); ++n) {
-        const auto& cell = grid.raw_get_unchecked(n);
-        if (field_is_held(cell, params) || !(cell.NP > 0) || !std::isfinite(cell.NP) || !is_finite(cell.B)
-            || cell.eta != 0.0)
-            throw std::invalid_argument(
-                "compatible Hall curl requires all-live positive-density finite data and cell eta=0");
-    }
-}
-
-std::vector<DblVector> compatible_grid_curl(const Grid&               grid,
-                                            const Config::Parameters& params,
-                                            DblVector Cell::* member,
-                                            bool              adjoint)
-{
-    require_compatible_grid(grid, params);
-    std::vector<DblVector> input(grid.raw_size()), output;
-    for (index_t n = 0; n < grid.raw_size(); ++n)
-        input[n] = grid.raw_get_unchecked(n).*member;
-    double scale = 0;
-    for (index_t i = 1; i < grid.size_x() - 1; ++i)
-        for (index_t j = 1; j < grid.size_y() - 1; ++j)
-            for (index_t k = 1; k < grid.size_z() - 1; ++k)
-                for (int a = 0; a < 3; ++a)
-                    scale = std::max(scale, std::abs((grid(i, j, k).*member)[a]));
-    const double tolerance = 64 * std::numeric_limits<double>::epsilon() * scale;
-    // Check the actual input boundary, not just the periodic-axis declaration.
-    // Field callbacks must synchronize the same independent tile before each
-    // curl. Absorbing/held callbacks cannot silently enter this experiment.
-    for (index_t i = 0; i < grid.size_x(); ++i)
-        for (index_t j = 0; j < grid.size_y(); ++j)
-            for (index_t k = 0; k < grid.size_z(); ++k) {
-                if (i > 0 && j > 0 && k > 0 && i + 1 < grid.size_x() && j + 1 < grid.size_y() && k + 1 < grid.size_z())
-                    continue;
-                const auto wrap = [](index_t x, index_t n) {
-                    return x == 0 ? n - 2 : x == n - 1 ? 1 : x;
-                };
-                const auto& actual = grid(i, j, k).*member;
-                const auto& expected =
-                    grid(wrap(i, grid.size_x()), wrap(j, grid.size_y()), wrap(k, grid.size_z())).*member;
-                if (!is_finite(actual) || std::abs(actual.x - expected.x) > tolerance
-                    || std::abs(actual.y - expected.y) > tolerance || std::abs(actual.z - expected.z) > tolerance)
-                    throw std::invalid_argument(
-                        "compatible Hall curl requires synchronized periodic B/E ghosts; boundary data disagree with the N-2 tile");
-            }
-    apply_compatible_hall_curl(input, output, {grid.size_x(), grid.size_y(), grid.size_z()}, adjoint);
-    return output;
-}
-
-const Cell& periodic_lower(const Grid& grid, Node n, int axis)
-{
-    index_t       coordinate[3] = {n.i, n.j, n.k};
-    const index_t size[3]       = {grid.size_x(), grid.size_y(), grid.size_z()};
-    coordinate[axis]            = coordinate[axis] == 1 ? size[axis] - 2 : coordinate[axis] - 1;
-    return grid(coordinate[0], coordinate[1], coordinate[2]);
-}
-
-const Cell& electron_lower(const Grid& grid, Node n, int axis, const Config::Parameters& params)
-{
-    const bool spectral = params.ohm_experimental_spectral_correction || params.ohm_experimental_compatible_curl;
-    return spectral && (params.ohm_spectral_periodic_axes & (1 << axis))
-               ? periodic_lower(grid, n, axis)
-               : grid(n.i - (axis == 0), n.j - (axis == 1), n.k - (axis == 2));
+    return grid(n.i - (axis == 0), n.j - (axis == 1), n.k - (axis == 2));
 }
 
 // Faraday differences E on faces into B on edges (backward differences),
@@ -318,7 +251,7 @@ void set_face_electron_velocity(
     comp<A>(cell.UE)          = face_has_plasma(cell, lower, params) ? ion_velocity - (c_4pi_e_h / ne_f) * curl_B : 0.0;
 }
 
-// Complete Ue=(J_deposited-J_Ampere)/(e*n_face) for the paired laws. Their
+// Complete Ue=(J_deposited-J_Ampere)/(e*n_face) for the Pair law. Its
 // motional field already uses this physical W, while thermal transport and
 // pressure work consume Ue. Normalizing the ion part by UP_NP instead would
 // use a different electron flux whenever the face deposit and the cell-density
@@ -341,7 +274,7 @@ void add_paired_deposited_velocity(Grid& grid, const Config::Parameters& params,
                 auto&        cell = at(grid, n);
                 const size_t slot = (static_cast<size_t>(i) * ny + j) * nz + k;
                 for (int axis = 0; axis < 3; ++axis) {
-                    const auto& lower = electron_lower(grid, n, axis, params);
+                    const auto& lower = electron_lower(grid, n, axis);
                     if (!face_has_plasma(cell, lower, params))
                         continue;
                     const double ne     = 0.5 * (cell.NP + lower.NP);
@@ -383,9 +316,9 @@ void electron_velocity_sweep(Grid& grid, const Config::Parameters& params, const
     for_each_interior(grid, [&](Node n) {
         const DblVector curl_B = curl<Stagger::EdgesToFaces>(d, n);
         Cell&           cell   = at(grid, n);
-        set_face_electron_velocity<X>(cell, electron_lower(grid, n, 0, params), curl_B.x, c_4pi_e_h, params);
-        set_face_electron_velocity<Y>(cell, electron_lower(grid, n, 1, params), curl_B.y, c_4pi_e_h, params);
-        set_face_electron_velocity<Z>(cell, electron_lower(grid, n, 2, params), curl_B.z, c_4pi_e_h, params);
+        set_face_electron_velocity<X>(cell, electron_lower(grid, n, 0), curl_B.x, c_4pi_e_h, params);
+        set_face_electron_velocity<Y>(cell, electron_lower(grid, n, 1), curl_B.y, c_4pi_e_h, params);
+        set_face_electron_velocity<Z>(cell, electron_lower(grid, n, 2), curl_B.z, c_4pi_e_h, params);
     });
 }
 
@@ -416,7 +349,7 @@ struct OhmTerms
     double inv_h;
     bool   cold;          // no pressure term at all, not a zero Te times one
     bool   face_B_across; // ohm_face_B_isotropic_enabled
-    bool   paired;        // AdjointA2 or Pair: E arrives holding the motional term
+    bool   paired;        // Pair: E arrives holding the motional term
 };
 
 // B.C on face A for the motional term: the two-point average along the third
@@ -508,13 +441,6 @@ void calc_magnetic_field_half_time(Grid& grid, const Config::Parameters& params,
     const double              ctau_2h = params.ctau_2h() * dt_fraction;
     const GridField<&Cell::E> E{grid};
 
-    if (params.ohm_experimental_compatible_curl) {
-        const auto values = compatible_grid_curl(grid, params, &Cell::E, false);
-        const auto field  = flat_field(grid, values);
-        for_each_interior(grid, [&](Node n) { at(grid, n).B -= ctau_2h * field(n); });
-        return;
-    }
-
     if (params.curl_grid_filter_in_faraday()) {
         // restore_zeros puts back the zeros of the held faces under the current
         // mask, so an undriven edge differences zeros and needs no mask here.
@@ -539,8 +465,6 @@ void calc_magnetic_field_half_time(Grid& grid, const Config::Parameters& params,
 // the step reduces that but does not remove it.
 void calc_magnetic_field_pstd_half_time(Grid& grid, const Config::Parameters& params, SolverWorkspace& ws, double dt_fraction)
 {
-    if (params.ohm_experimental_compatible_curl)
-        throw std::invalid_argument("compatible Hall curl uses the FDTD production dispatch");
     print_tm("calc_magnetic_field_pstd_half_time");
 
     using cd = std::complex<double>;
@@ -686,20 +610,6 @@ void calc_electrons_velocity(Grid& grid, const Config::Parameters& params, Solve
 {
     print_tm("calc_electrons_velocity");
 
-    if (params.ohm_experimental_compatible_curl) {
-        const auto values = compatible_grid_curl(grid, params, &Cell::B, true);
-        const auto field  = flat_field(grid, values);
-        for_each_interior(grid, [&](Node n) {
-            const auto current = field(n);
-            auto&      cell    = at(grid, n);
-            set_face_electron_velocity<X>(cell, periodic_lower(grid, n, 0), current.x, params.c_4pi_e_h(), params);
-            set_face_electron_velocity<Y>(cell, periodic_lower(grid, n, 1), current.y, params.c_4pi_e_h(), params);
-            set_face_electron_velocity<Z>(cell, periodic_lower(grid, n, 2), current.z, params.c_4pi_e_h(), params);
-        });
-        add_paired_deposited_velocity(grid, params, ws);
-        return;
-    }
-
     const GridField<&Cell::B> B{grid};
     if (params.curl_grid_filter_in_ohm()) {
         build_curl_source(grid, &Cell::B, params, HeldFaces::keep_smoothed, ws.curl_src_B);
@@ -715,20 +625,17 @@ void calc_electrons_velocity(Grid& grid, const Config::Parameters& params, Solve
 // E = -(Ue x B)/c - grad(Pe)/(e*ne) + eta*(c/4pi)*curl(B) on the faces, zero on
 // a face whose field is held. Zero E freezes B through Faraday's law: inside a
 // body that holds its dipole; outside one it is the choice
-// freeze_empty_cell_field makes (config/config.h). Under ohm_law = AdjointA2 or
-// Pair the first term is replaced by the paired motional term
+// freeze_empty_cell_field makes (config/config.h). Under ohm_law = Pair the
+// first term is replaced by the paired motional term
 // (core/ohm_edge_adjoint.h); the other two, and the heat they hand the
 // electrons, are the ones written here.
 void calc_electric_field(Grid& grid, Config::Parameters& params, SolverWorkspace& ws, double dissipation_dt)
 {
     print_tm("calc_electric_field");
 
-    // Anything but the plain production operator is validated, so an illegal
-    // experimental knob is refused even under Standard.
-    if (params.ohm_law != OhmLaw::Standard || params.ohm_experimental_interpolation_order != 2
-        || params.ohm_experimental_density_split || params.ohm_experimental_spectral_correction
-        || params.ohm_spectral_periodic_axes != 0 || params.ohm_experimental_compatible_curl
-        || params.ohm_pair_axial_isotropy)
+    // Anything but the plain production operator is validated, so a Pair-only
+    // option is refused even under Standard.
+    if (params.ohm_law != OhmLaw::Standard || params.ohm_pair_axial_isotropy)
         validate_ohm_edge_adjoint_parameters(params);
 
     const OhmTerms terms{Constants::c_4pi(),
@@ -768,9 +675,6 @@ void calc_electric_field(Grid& grid, Config::Parameters& params, SolverWorkspace
     // filtered copy is rebuilt: B has moved since the electron velocity.
     const bool filt         = params.curl_grid_filter_in_ohm();
     const bool iso          = params.isotropic_curl_enabled;
-    const auto compatible_B = params.ohm_experimental_compatible_curl
-                                  ? compatible_grid_curl(grid, params, &Cell::B, true)
-                                  : std::vector<DblVector>{};
     if (filt)
         build_curl_source(grid, &Cell::B, params, HeldFaces::keep_smoothed, ws.curl_src_B);
     const GridField<&Cell::B> B{grid};
@@ -778,8 +682,6 @@ void calc_electric_field(Grid& grid, Config::Parameters& params, SolverWorkspace
     const auto                B_plain    = plain(B);
     const auto                B_smoothed = smoothed(B, params);
     const auto                ohm_curl   = [&](Node n) {
-        if (params.ohm_experimental_compatible_curl)
-            return compatible_B[idx(n.i, n.j, n.k)];
         return filt   ? curl<Stagger::EdgesToFaces>(B_copy, n)
                : !iso ? curl<Stagger::EdgesToFaces>(B_plain, n)
                       : ohm_smoothed_curl(B_smoothed, n);

@@ -120,7 +120,7 @@ void energy_field_require_supported(const Grid& grid, const Config::Parameters& 
         return;
     if (p.process_num != 1 || p.process_rank != 0 || p.magnetic_field_alg != MagneticFieldAlg::FDTD
         || p.field_time_integrator != FieldTimeIntegrator::MidpointPredictorCorrector || p.isotropic_curl_enabled
-        || p.curl_grid_filter_active() || p.use_filtering || p.ohm_experimental_compatible_curl
+        || p.curl_grid_filter_active() || p.use_filtering
         || !p.cold_electrons_enabled || p.resistivity != 0.0 || p.kappa_mode() || p.hyper_resistivity != 0.0)
         throw std::runtime_error(
             "save_energy_budget field ledger requires one rank, cold eta=0, unfiltered ordinary Yee, MidpointPredictorCorrector");
@@ -158,7 +158,10 @@ void energy_field_diagnostics_begin(const Grid& grid, const Config::Parameters& 
                   // finished series, and the energy CSVs of series 37-43 already carry
                   // these headings. Renaming them to match the parameters would make
                   // those existing results unreadable, so the names stay and the values
-                  // are derived from the law.
+                  // are derived from the law. ohm_edge_interpolation_order and
+                  // ohm_edge_density_split_enabled are written as the constants 2 and 0:
+                  // the experimental variants they told apart are removed, and every
+                  // operator of the release runs the order-2 transfer without a split.
                   "ohm_edge_adjoint_enabled,work_ohm_spatial_before_boundary_erg,work_ohm_spatial_after_boundary_erg,"
                   "work_ohm_spatial_boundary_change_erg,ohm_edge_interpolation_order,ohm_edge_density_split_enabled,ohm_pair_midpoint_enabled,"
                   "fallback_current_from_deposit\n"
@@ -340,7 +343,7 @@ void energy_field_after_boundary(const Grid& g, const Config::Parameters& p, con
                << ',' << x.ohm.normalization_fallback_faces << ',' << x.ohm.nonzero_work_fallback_faces << ','
                << p.ohm_edge_adjoint() << ',' << x.ohm.spatial_current_before_boundary << ',' << x.ohm.spatial_current
                << ',' << x.ohm.spatial_current - x.ohm.spatial_current_before_boundary << ','
-               << p.ohm_experimental_interpolation_order << ',' << p.ohm_experimental_density_split << ','
+               << 2 << ',' << false << ','
                << p.ohm_pair_midpoint() << ',' << x.ohm.fallback_current_from_deposit << '\n';
     ledger.elapsed += x.dt;
     ledger.out.flush();

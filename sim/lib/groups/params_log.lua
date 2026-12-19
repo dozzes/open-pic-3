@@ -169,7 +169,6 @@ function P.write(state, f)
     local law = pic_parameters.ohm_law
     w("ohm_law                          = ",
       (law == OhmLaw.Standard and "Standard")
-      or (law == OhmLaw.AdjointA2 and "AdjointA2")
       or (law == OhmLaw.Pair and "Pair")
       or tostring(law), "\n")
     -- The four lines below keep the names the flags had before `ohm_law`
@@ -178,18 +177,15 @@ function P.write(state, f)
     -- names, and every finished run of series 37-43 already carries them, so
     -- renaming them would leave those records unreadable against the same
     -- programs. The law is printed above as well, so a person reads the run
-    -- by its name and a program still finds what it has always parsed.
-    w("ohm_edge_adjoint_enabled         = ",
-      tostring(law == OhmLaw.AdjointA2 or law == OhmLaw.Pair), "\n")
-    w("ohm_edge_interpolation_order     = ",
-      tostring(pic_parameters.ohm_experimental_interpolation_order), "\n")
-    w("ohm_edge_density_split_enabled   = ",
-      tostring(pic_parameters.ohm_experimental_density_split), "\n")
+    -- by its name and a program still finds what it has always parsed. The
+    -- interpolation order and the density split are constants: the
+    -- experimental variants they told apart are removed, and both laws of the
+    -- release run the order-2 transfer without a split.
+    w("ohm_edge_adjoint_enabled         = ", tostring(law == OhmLaw.Pair), "\n")
+    w("ohm_edge_interpolation_order     = 2\n")
+    w("ohm_edge_density_split_enabled   = false\n")
     w("ohm_pair_midpoint_enabled        = ", tostring(law == OhmLaw.Pair), "\n")
     w("ohm_pair_axial_isotropy          = ", tostring(pic_parameters.ohm_pair_axial_isotropy), "\n")
-    w("ohm_experimental_spectral_correction = ", tostring(pic_parameters.ohm_experimental_spectral_correction), "\n")
-    w("ohm_experimental_compatible_curl = ", tostring(pic_parameters.ohm_experimental_compatible_curl), "\n")
-    w("ohm_spectral_periodic_axes       = ", tostring(pic_parameters.ohm_spectral_periodic_axes), "\n")
     w("isotropic_curl_weight            = ",
       tostring(state.isotropic_curl_enabled
                and pic_parameters.isotropic_curl_weight or 0.0), "\n")

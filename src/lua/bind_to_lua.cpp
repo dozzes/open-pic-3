@@ -385,10 +385,32 @@ bool bind_to_lua(sol::state& lua, const char* lua_cfg_file_name, Grid& grid, Par
                  "MidpointPredictorCorrector", FieldTimeIntegrator::MidpointPredictorCorrector,
                  "SSPRK3", FieldTimeIntegrator::SSPRK3);
 
-    lua.new_enum("OhmLaw",
-                 "Standard", OhmLaw::Standard,
-                 "AdjointA2", OhmLaw::AdjointA2,
-                 "Pair", OhmLaw::Pair);
+    // OhmLaw is built by hand rather than by new_enum, whose table answers an
+    // unknown name with nil: with AdjointA2 removed, `state.ohm_law =
+    // OhmLaw.AdjointA2` would then read as an omitted law and the case would
+    // run Standard without a word. Here a name that is not one of the two laws
+    // is an error, and the table refuses writes as new_enum's does.
+    {
+        sol::table ohm_law_meta = lua.create_table();
+        ohm_law_meta[sol::meta_function::index] = [](const sol::table&, const sol::object& key) -> int {
+            const std::string name = key.is<std::string>() ? key.as<std::string>() : std::string("<non-string key>");
+            if (name == "Standard")
+                return static_cast<int>(OhmLaw::Standard);
+            if (name == "Pair")
+                return static_cast<int>(OhmLaw::Pair);
+            if (name == "AdjointA2")
+                throw std::domain_error("OhmLaw.AdjointA2 was removed from the release; "
+                                        "the Ohm laws are OhmLaw.Standard and OhmLaw.Pair");
+            throw std::domain_error(fmt::format(
+                "OhmLaw.{} names no Ohm law; the Ohm laws are OhmLaw.Standard and OhmLaw.Pair", name));
+        };
+        ohm_law_meta[sol::meta_function::new_index] = [](const sol::table&, const sol::object&, const sol::object&) {
+            throw std::domain_error("OhmLaw is read-only");
+        };
+        sol::table ohm_law = lua.create_table();
+        ohm_law[sol::metatable_key] = ohm_law_meta;
+        lua["OhmLaw"] = ohm_law;
+    }
 
     lua.new_enum("ResistiveClosureKind",
                  "Legacy", ResistiveClosureKind::Legacy,
@@ -560,18 +582,8 @@ bool bind_to_lua(sol::state& lua, const char* lua_cfg_file_name, Grid& grid, Par
                                          guarded_parameter(&Config::Parameters::ohm_face_B_isotropic_enabled, "ohm_face_B_isotropic_enabled"),
                                          "ohm_law",
                                          guarded_parameter(&Config::Parameters::ohm_law, "ohm_law"),
-                                         "ohm_experimental_interpolation_order",
-                                         guarded_parameter(&Config::Parameters::ohm_experimental_interpolation_order, "ohm_experimental_interpolation_order"),
-                                         "ohm_experimental_density_split",
-                                         guarded_parameter(&Config::Parameters::ohm_experimental_density_split, "ohm_experimental_density_split"),
                                          "ohm_pair_axial_isotropy",
                                          guarded_parameter(&Config::Parameters::ohm_pair_axial_isotropy, "ohm_pair_axial_isotropy"),
-                                         "ohm_experimental_spectral_correction",
-                                         guarded_parameter(&Config::Parameters::ohm_experimental_spectral_correction, "ohm_experimental_spectral_correction"),
-                                         "ohm_experimental_compatible_curl",
-                                         guarded_parameter(&Config::Parameters::ohm_experimental_compatible_curl, "ohm_experimental_compatible_curl"),
-                                         "ohm_spectral_periodic_axes",
-                                         guarded_parameter(&Config::Parameters::ohm_spectral_periodic_axes, "ohm_spectral_periodic_axes"),
                                          "curl_grid_filter_strength",
                                          guarded_parameter(&Config::Parameters::curl_grid_filter_strength, "curl_grid_filter_strength"),
                                          "curl_grid_filter_passes",
@@ -624,18 +636,8 @@ bool bind_to_lua(sol::state& lua, const char* lua_cfg_file_name, Grid& grid, Par
             [&parameters](bool val) { set_guarded_parameter(parameters, &Config::Parameters::ohm_face_B_isotropic_enabled, val, "ohm_face_B_isotropic_enabled"); });
         pic_config.set_function("set_ohm_law",
             [&parameters](OhmLaw val) { set_guarded_parameter(parameters, &Config::Parameters::ohm_law, val, "ohm_law"); });
-        pic_config.set_function("set_ohm_experimental_interpolation_order",
-            [&parameters](int val) { set_guarded_parameter(parameters, &Config::Parameters::ohm_experimental_interpolation_order, val, "ohm_experimental_interpolation_order"); });
-        pic_config.set_function("set_ohm_experimental_density_split",
-            [&parameters](bool val) { set_guarded_parameter(parameters, &Config::Parameters::ohm_experimental_density_split, val, "ohm_experimental_density_split"); });
         pic_config.set_function("set_ohm_pair_axial_isotropy",
             [&parameters](bool val) { set_guarded_parameter(parameters, &Config::Parameters::ohm_pair_axial_isotropy, val, "ohm_pair_axial_isotropy"); });
-        pic_config.set_function("set_ohm_experimental_spectral_correction",
-            [&parameters](bool val) { set_guarded_parameter(parameters, &Config::Parameters::ohm_experimental_spectral_correction, val, "ohm_experimental_spectral_correction"); });
-        pic_config.set_function("set_ohm_spectral_periodic_axes",
-            [&parameters](int val) { set_guarded_parameter(parameters, &Config::Parameters::ohm_spectral_periodic_axes, val, "ohm_spectral_periodic_axes"); });
-        pic_config.set_function("set_ohm_experimental_compatible_curl",
-            [&parameters](bool val) { set_guarded_parameter(parameters, &Config::Parameters::ohm_experimental_compatible_curl, val, "ohm_experimental_compatible_curl"); });
         pic_config.set_function("set_curl_grid_filter_strength",
             [&parameters](double val) { set_guarded_parameter(parameters, &Config::Parameters::curl_grid_filter_strength, val, "curl_grid_filter_strength"); });
         pic_config.set_function("set_curl_grid_filter_passes",

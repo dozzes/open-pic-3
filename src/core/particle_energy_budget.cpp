@@ -104,7 +104,7 @@ void validate_energy_budget_parameters(const Config::Parameters& params)
         || params.resistivity != 0.0 || params.kappa_friction != 0.0 || params.hyper_resistivity != 0.0
         || params.electron_thermal_diffusivity != 0.0 || params.magnetic_field_alg != MagneticFieldAlg::FDTD
         || params.field_time_integrator != FieldTimeIntegrator::MidpointPredictorCorrector || params.isotropic_curl_enabled
-        || params.curl_grid_filter_active() || params.use_filtering || params.ohm_experimental_compatible_curl)
+        || params.curl_grid_filter_active() || params.use_filtering)
         throw std::invalid_argument("save_energy_budget requires serial cold Boris, eta=kappa=hyper=chi=0, "
                                     "FDTD MidpointPredictorCorrector with ordinary curl and no filters");
 }

@@ -203,9 +203,7 @@ bool PIC::Config::Parameters::same_resistive_configuration(const Parameters& o) 
                     isotropic_curl_enabled, isotropic_curl_weight, curl_grid_filter_strength,
                     curl_grid_filter_passes, curl_grid_filter_sites, curl_grid_filter_compensated,
                     ohm_face_B_isotropic_enabled, use_filtering, ohm_law,
-                    ohm_experimental_interpolation_order, ohm_experimental_density_split, ohm_pair_axial_isotropy,
-                    ohm_experimental_spectral_correction, ohm_experimental_compatible_curl,
-                    ohm_spectral_periodic_axes, expected_electrons,
+                    ohm_pair_axial_isotropy, expected_electrons,
                     expected_resistive_closure, expected_hypercorrection)
         == std::tie(o.resistive_closure_kind, o.rarefied_thermal_profile, o.resistive_stability_policy,
                     o.cold_electrons_enabled, o.isothermal_Te, o.resistivity, o.kappa_friction, o.kappa_B_ref, o.kappa_vacuum_gate,
@@ -215,9 +213,7 @@ bool PIC::Config::Parameters::same_resistive_configuration(const Parameters& o) 
                     o.isotropic_curl_enabled, o.isotropic_curl_weight, o.curl_grid_filter_strength,
                     o.curl_grid_filter_passes, o.curl_grid_filter_sites, o.curl_grid_filter_compensated,
                     o.ohm_face_B_isotropic_enabled, o.use_filtering, o.ohm_law,
-                    o.ohm_experimental_interpolation_order, o.ohm_experimental_density_split, o.ohm_pair_axial_isotropy,
-                    o.ohm_experimental_spectral_correction, o.ohm_experimental_compatible_curl,
-                    o.ohm_spectral_periodic_axes, o.expected_electrons,
+                    o.ohm_pair_axial_isotropy, o.expected_electrons,
                     o.expected_resistive_closure, o.expected_hypercorrection);
 }
 
@@ -778,16 +774,10 @@ std::ostream& operator<<(std::ostream& os, const Config::Parameters& params)
        << format_number(params.isotropic_curl_enabled ? params.isotropic_curl_weight : 0.0)
        << "\n  Ohm face B isotropic   " << params.ohm_face_B_isotropic_enabled
        << "\n  Ohm law                "
-       << (params.ohm_law == OhmLaw::Standard    ? "Standard"
-           : params.ohm_law == OhmLaw::AdjointA2 ? "AdjointA2"
-           : params.ohm_law == OhmLaw::Pair      ? "Pair"
-                                                 : "Undefined")
-       << "\n  Ohm exp. interp order  " << params.ohm_experimental_interpolation_order
-       << "\n  Ohm exp. density split " << params.ohm_experimental_density_split
+       << (params.ohm_law == OhmLaw::Standard ? "Standard"
+           : params.ohm_law == OhmLaw::Pair   ? "Pair"
+                                              : "Undefined")
        << "\n  Ohm pair axial isotropy " << params.ohm_pair_axial_isotropy
-       << "\n  Ohm exp. spectral corr " << params.ohm_experimental_spectral_correction
-       << "\n  Ohm compatible curl    " << params.ohm_experimental_compatible_curl
-       << "\n  Ohm periodic axes      " << params.ohm_spectral_periodic_axes << "   [x = 1, y = 2, z = 4]"
        << "\n  curl grid filter s     " << format_number(params.curl_grid_filter_strength)
        // As with g above: the pass count that actually acts. With s = 0 the
        // solver runs the plain Yee curl, which is no passes whatever is stored.

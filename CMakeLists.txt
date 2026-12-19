@@ -46,9 +46,6 @@ set(SOURCES
     src/core/field_solver.cpp
     src/core/field_energy_budget.cpp
     src/core/ohm_edge_adjoint.cpp
-    src/core/hall_spectral_correction.cpp
-    src/core/compatible_hall_curl.cpp
-    src/core/pair10_ohm.cpp
     src/core/field_stage_diagnostics.cpp
     src/core/magnetic_diagnostics.cpp
     src/core/filters.cpp
@@ -87,9 +84,6 @@ set(HEADERS
     src/core/field_solver.h
     src/core/field_energy_budget.h
     src/core/ohm_edge_adjoint.h
-    src/core/hall_spectral_correction.h
-    src/core/compatible_hall_curl.h
-    src/core/pair10_ohm.h
     src/core/particle_energy_budget.h
     src/core/field_stage_diagnostics.h
     src/core/magnetic_diagnostics.h

@@ -341,10 +341,6 @@ function P.derive_scales(state)
     -- (whistler_curl_reach, src/core/field_solver.h); the two are the same limit
     -- seen from the two sides and have to agree, or the log contradicts the run.
     local curl_reach  = (magnetic_field_alg == MagneticFieldAlg.PSTD) and (4.0 / pi^2) or 1.0
-    -- Same analytic ||Q||^2 bound as hall_spectral_correction.h; no claim of
-    -- nonlinear or time-integrator stability follows from this envelope.
-    if state.ohm_experimental_spectral_correction then curl_reach = curl_reach / 12.0 end
-    if state.ohm_experimental_compatible_curl then curl_reach = curl_reach * 4.0 / pi^2 end
     local CFL_tau_loc = curl_reach * (h / max_c_Wpi)^2 / (pi * math.sqrt(3) * Wci_max)
     local CFL_tau_Pe  = cold_electrons and math.huge or (0.5 * h / V_Pe)
     state.CFL_tau, state.PSTD_tau, state.Wci_tau, state.CFL_tau_loc, state.CFL_tau_Pe =

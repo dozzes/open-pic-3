@@ -192,31 +192,29 @@ after the corrector, outside the curls, so it combines with either curl
 modification and with either field solver, and its stability limit is written
 against the ion step rather than the field substep.
 
-### Experimental Q4 operators and synchronized energy budget
+### Ohm operators and synchronized energy budget
 
 The schema also accepts the following fields; none is enabled implicitly:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `ohm_law` | `OhmLaw.Standard` | Which spatial form of Ohm's law the run uses: `OhmLaw.Standard`, `OhmLaw.AdjointA2` or `OhmLaw.Pair` |
+| `ohm_law` | `OhmLaw.Standard` | Which spatial form of Ohm's law the run uses: `OhmLaw.Standard` or `OhmLaw.Pair` |
+| `ohm_pair_axial_isotropy` | `false` | B in the shared pair coefficient also takes the neighbouring edges along its own axis (1/6, 2/3, 1/6); with the mass-coupled P(1/3) pair the second-order transport error becomes isotropic for any direction of B. Whistler dispersion is unchanged. Requires `OhmLaw.Pair`; not yet run on a cavity |
 | `save_energy_budget` | `false` | Write the native particle/field work ledger and synchronized energy states |
 | `save_observer_turns` | `false` | Also write the flow background deposited turned by 22.5, 45 and 67.5 degrees about the first beam axis, under `./observer_turns`, for the observer-split analysis of the development repository |
-| `ohm_face_B_isotropic_enabled` | `false` | Isotropic transverse pass over the magnetic field the motional term reads at a face; refused by both non-standard laws |
+| `ohm_face_B_isotropic_enabled` | `false` | Isotropic transverse pass over the magnetic field the motional term reads at a face; refused by `OhmLaw.Pair` |
 
-A case states its operator by naming one of the three laws, and no combination
+A case states its operator by naming one of the two laws, and no combination
 of settings can ask for an operator that does not exist. `OhmLaw.Standard` is
-the production motional term and the only validated one; `OhmLaw.AdjointA2` is
-the edge-adjoint operator; `OhmLaw.Pair` is the face-pair midpoint operator.
-Since 2026-09-28 both replace only the motional term: electron pressure, the
-resistive term and its Joule heating are Standard's, the current is taken with
-the curl the case chose, and the one setting they refuse is
-`ohm_face_B_isotropic_enabled`, which smooths a face average they do not take.
-Naming `OhmLaw.Pair` in one place also settles every dependency it has, so a
-case author no longer has to remember which further switches it needs. That
-convenience is a property of the interface and not a statement about the
-method: both non-standard laws remain under investigation, and neither
-becomes a default before the spatial convergence says which one a refined
-grid agrees with.
+the production motional term and the default; `OhmLaw.Pair` is the face-pair
+midpoint operator. Pair replaces only the motional term: electron pressure,
+the resistive term and its Joule heating are Standard's, the current is taken
+with the curl the case chose, and the one setting it refuses is
+`ohm_face_B_isotropic_enabled`, which smooths a face average Pair does not
+take. Under Pair the particle shape `ScatterAlg.Standard` becomes
+`ScatterAlg.CompatibleQuadratic`, and the pair coefficient then reads B and
+density through the particle mass coupling; `NGP` and `TSC` are kept as
+stated.
 
 The curl and the grid filter are settings of their own, asked for separately so
 that each can be varied without disturbing the law or each other:
@@ -225,58 +223,44 @@ that each can be varied without disturbing the law or each other:
 and `curl_grid_filter_compensated` for the filter's strength, the curls it is
 in force for, and its number of passes.
 
-Three further branches are retained with their numerical controls for
-reproducibility. They remain experimental. The first two are variants of
-`OhmLaw.AdjointA2`, which they therefore
-require and which they cannot both have at once; the third is a competing
-remedy to the laws rather than a variant of one, so it runs only under
-`OhmLaw.Standard`:
+`ohm_face_B_isotropic_enabled` is a competing remedy to Pair rather than a
+variant of it, so it runs only under `OhmLaw.Standard`.
 
-| Field | Default | Meaning |
-|---|---|---|
-| `ohm_experimental_interpolation_order` | `2` | Interpolation order: `2` or `4` for the existing paired laws; `4` requires `OhmLaw.AdjointA2` or `OhmLaw.Pair` (experimental fourth-order shared midpoint reconstruction). Order `10` is reserved for `ohm_experimental_compatible_curl=true` with `OhmLaw.Pair` and periodic axes `7`. |
-| `ohm_experimental_density_split` | `false` | Symmetric density splitting; requires `OhmLaw.AdjointA2` and interpolation order `2` |
-| `ohm_pair_axial_isotropy` | `false` | B in the shared pair coefficient also takes the neighbouring edges along its own axis (1/6, 2/3, 1/6); with the mass-coupled P(1/3) pair the second-order transport error becomes isotropic for any direction of B. Whistler dispersion is unchanged. Requires `OhmLaw.Pair` with interpolation order `2`; not yet run on a cavity |
-| `ohm_experimental_spectral_correction` | `false` | Experimental complete-current congruence `Q* Pair4 Q`; requires Pair/order 4, ordinary FDTD Yee curls and disabled curl/face-B filters. Spatial validation only; not a validated cavity setup. |
-| `ohm_spectral_periodic_axes` | `0` | Periodic interior-tile bit mask (`x=1,y=2,z=4`); requires a spectral correction or compatible curl. HallQ zero-pads unselected axes; Compatible10 requires all axes (`7`). Boundary callbacks must agree with the declared periodic axes. |
-| `ohm_experimental_compatible_curl` | `false` | Experimental `C=P_Y C10`, Ampere `C*=C10* P_Y`, and Pair/order10. Requires all-live periodic axes `7`, cold electrons, zero dissipation, no filters/Q correction, legacy energy ledger disabled. Open boundaries and held masks are rejected. |
+The edge-adjoint law `OhmLaw.AdjointA2` and the experimental Pair variants
+(the fourth-order transfer, the tenth-order transfer with the compatible Hall
+curl, the Hall spectral correction and the A2 density split) are not part of
+this release. `OhmLaw.AdjointA2` is an error rather than `nil`, and a deck that
+states `ohm_experimental_interpolation_order`,
+`ohm_experimental_density_split`, `ohm_experimental_spectral_correction`,
+`ohm_experimental_compatible_curl` or `ohm_spectral_periodic_axes` is stopped
+with a message naming each field, whatever its value; Pair runs the
+second-order transfer, which the first of these used to select.
 
-The HallQ congruence was rejected by a radial accuracy audit. Its option
-remains experimental and disabled; exact uniform frequency did not ensure
-radial accuracy.
-
-`ohm_law = OhmLaw.Pair` with `ohm_experimental_interpolation_order = 4`
-selects the experimental Pair4 transfer. It uses 16 source faces per component
-pair with tensor weights `[-1, 9, 9, -1]/16` and reconstructs both native B
-and cell density at their common midpoint. The fourth-order consistency
-applies to this transfer on smooth positive data with a complete cubic
-stencil; ordinary Yee curls still contribute second-order errors to the full
-spatial chain. Missing cubic support or nonpositive reconstructed density
-selects shared bilinear B and density for that pair, preserving the spatial
-skew identity while losing the fourth-order consistency claim there.
-Pair with order `2` retains the original midpoint transfer.
-
-A deck written before `ohm_law` existed states `ohm_edge_adjoint_enabled`,
-`ohm_pair_midpoint_enabled`, `ohm_edge_interpolation_order` and
-`ohm_edge_density_split_enabled`. Those names are gone from the schema, and a
-deck that uses them is translated into the one law they describe rather than
-refused, so older runs stay reproducible from their own decks;
-the translation is printed as a note. Each explicitly stated old flag must agree
+A deck written before `ohm_law` existed states `ohm_edge_adjoint_enabled` and
+`ohm_pair_midpoint_enabled`. Those names are gone from the schema, and a deck
+that uses them is translated into the law they describe rather than refused,
+so older Standard and Pair runs stay reproducible from their own decks; the
+translation is printed as a note. Each explicitly stated old flag must agree
 with an explicitly selected new law, including a flag set to `false`. Without
 the new law, omitted old flags retain their former `false` defaults; a lone
-`ohm_pair_midpoint_enabled=true` therefore still requires the old adjoint flag.
-A contradiction is refused by name. The law a run actually used is written to
-`lua_params.txt` as `ohm_law`, beside the four older line names those analysis
-programs still parse.
+`ohm_pair_midpoint_enabled=true` therefore still requires the old adjoint flag,
+and the adjoint flag without the pair flag, which selected `AdjointA2`, is
+refused. The older `ohm_edge_interpolation_order` and
+`ohm_edge_density_split_enabled` are refused like the experimental fields
+above. A contradiction is refused by name. The law a run actually used is
+written to `lua_params.txt` as `ohm_law`, beside the four older line names
+analysis programs still parse; `ohm_edge_interpolation_order` and
+`ohm_edge_density_split_enabled` are written there, and in
+`energy_budget_field.csv`, as the constants `2` and `false` (`0`).
 
-The operators and the ledger currently require serial execution, cold
-electrons, Boris, zero resistivity, kappa friction, hyper-resistivity and
-electron thermal diffusivity, ordinary unfiltered FDTD, and
-`MidpointPredictorCorrector`. `OhmLaw.AdjointA2` and `OhmLaw.Pair` also require
-`ohm_face_B_isotropic_enabled = false`. The Lua schema rejects inconsistent
-operator switches; the native checks in `ohm_edge_adjoint.cpp` and
-`particle_energy_budget.cpp` enforce the complete solver restrictions. These restrictions
-are not relaxed by the new `W_hyper_delta` counter.
+The ledger currently requires serial execution, cold electrons, Boris, zero
+resistivity, kappa friction, hyper-resistivity and electron thermal
+diffusivity, ordinary unfiltered FDTD, and `MidpointPredictorCorrector`.
+`OhmLaw.Pair` requires `ohm_face_B_isotropic_enabled = false`. The Lua schema
+rejects inconsistent operator switches; the native checks in
+`ohm_edge_adjoint.cpp`, `field_energy_budget.cpp` and
+`particle_energy_budget.cpp` enforce the complete solver restrictions. These
+restrictions are not relaxed by the new `W_hyper_delta` counter.
 
 For the Q4 energy criterion, the reference is each run's actual startup
 `K_i + W_B,interior`, recorded by the native budget. The maximum absolute

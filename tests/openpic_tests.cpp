@@ -856,6 +856,75 @@ void test_hyper_energy_lua_is_read_only()
     lua.script("assert(pic_parameters.hyper_magnetic_energy_change == 3.5)");
 }
 
+// AdjointA2 and the experimental Pair variants are removed from the release.
+// Every way a case could still ask for one must stop it with a message naming
+// the removal: the engine's law value 1, the Lua name OhmLaw.AdjointA2 (which a
+// plain enum table would answer with nil, leaving the run on Standard without
+// a word), and the state fields of the removed variants. The script runs
+// through the real binder, so OhmLaw is the table a case sees, and through the
+// real schema of sim/lib/groups.
+void test_removed_ohm_laws_are_refused()
+{
+    reset_test_config(1.0, 1.0e-12);
+    auto& params = PIC::Config::parameters();
+    params.time_steps = params.save_time_steps = 1;
+    params.grid_size_x = params.grid_size_y = params.grid_size_z = 8;
+    params.dens_cutoff = 1.0;
+
+    PIC::Config::Parameters removed = params;
+    removed.ohm_law = static_cast<PIC::OhmLaw>(1);
+    std::string message;
+    try {
+        PIC::validate_ohm_edge_adjoint_parameters(removed);
+    } catch (const std::exception& e) {
+        message = e.what();
+    }
+    expect_true("removed_ohm.law_value_1_is_refused_by_name", message.find("AdjointA2") != std::string::npos);
+
+    const auto lib = std::filesystem::path(OPENPIC_TEST_SOURCE_DIR) / "sim/lib";
+    ScopedTemporaryDirectory directory("removed_ohm_binding");
+    {
+        std::ofstream script("removed_ohm.lua");
+        script << "package.path = [[" << (lib / "groups/?.lua").generic_string() << ";"
+               << (lib / "?.lua").generic_string() << ";]] .. package.path\n"
+               << R"(
+assert(OhmLaw.Standard == 0 and OhmLaw.Pair == 2)
+assert(pic_parameters.ohm_law == OhmLaw.Standard)
+local function refusal(f)
+    local ok, err = pcall(f)
+    assert(not ok, "a removed Ohm variant was accepted")
+    return tostring(err)
+end
+local function expect(message, ...)
+    for _, part in ipairs({ ... }) do
+        assert(message:find(part, 1, true), "message lacks '" .. part .. "': " .. message)
+    end
+end
+expect(refusal(function() return OhmLaw.AdjointA2 end), "OhmLaw.AdjointA2 was removed")
+expect(refusal(function() return OhmLaw.Pair4 end), "OhmLaw.Pair4 names no Ohm law")
+refusal(function() OhmLaw.AdjointA2 = 1 end)
+refusal(function() OhmLaw.Pair = 1 end)
+assert(OhmLaw.Pair == 2)
+
+local schema = require("state_schema")
+local function schema_refusal(state) return refusal(function() schema.validate(state) end) end
+for _, field in ipairs({ "ohm_experimental_interpolation_order", "ohm_experimental_density_split",
+                         "ohm_experimental_spectral_correction", "ohm_experimental_compatible_curl",
+                         "ohm_spectral_periodic_axes", "ohm_edge_interpolation_order",
+                         "ohm_edge_density_split_enabled" }) do
+    local value = (field:find("order") and 2) or (field:find("axes") and 0) or false
+    expect(schema_refusal({ ohm_law = OhmLaw.Pair, [field] = value }), "state." .. field, "removed")
+end
+expect(schema_refusal({ ohm_edge_adjoint_enabled = true }), "AdjointA2 was removed")
+)";
+    }
+    sol::state lua;
+    Grid       grid(8, 8, 8, 1.0);
+    Particles  particles;
+    expect_true("removed_ohm.lua_refusals_hold", bind_to_lua(lua, "removed_ohm.lua", grid, particles));
+    expect_true("removed_ohm.law_left_standard", params.ohm_law == PIC::OhmLaw::Standard);
+}
+
 // A slice index naming a plane the dump never walks. save_subgrid covers the
 // interior only, so a case asking for plane 0 or for the last plane wrote a
 // file of one header line per save step and nothing else -- a whole series
@@ -2063,7 +2132,6 @@ void configure_run(bool warm, index_t time_steps = steps)
                                    / (PIC::Constants::c() * PIC::Constants::c() * tau);
 #ifdef OPENPIC_TEST_CHECKPOINT_PAIR2
     params.ohm_law = PIC::OhmLaw::Pair;
-    params.ohm_experimental_interpolation_order = 2;
     params.scatter_alg = PIC::ScatterAlg::CompatibleQuadratic;
 #endif
     params.current_time_step = 0;
@@ -6746,7 +6814,7 @@ void test_group_grids_pass_the_same_source_filter()
 // A periodic closure over `layers` ghost planes on every face, for the driver
 // runs below: [layers, n-1-layers] is one period and every other node reads its
 // image there. One ghost plane, as in sync_periodic_test_field, is not enough
-// once the adjoint Ohm laws run: they zero their face current on the outermost
+// once the Pair Ohm law runs: it zeroes its face current on the outermost
 // planes, and a stencil one plane in from the period would carry that zero into
 // it.
 template <typename Value>
@@ -6927,7 +6995,6 @@ void test_ion_field_coupling_order()
         {PIC::FieldTimeIntegrator::MidpointPredictorCorrector, PIC::OhmLaw::Standard, "midpoint.standard"},
         {PIC::FieldTimeIntegrator::SSPRK3, PIC::OhmLaw::Standard, "ssprk3.standard"},
         {PIC::FieldTimeIntegrator::MidpointPredictorCorrector, PIC::OhmLaw::Pair, "midpoint.pair"},
-        {PIC::FieldTimeIntegrator::MidpointPredictorCorrector, PIC::OhmLaw::AdjointA2, "midpoint.adjoint_a2"},
     };
 
     for (const Configuration& configuration : configurations) {
@@ -8100,10 +8167,6 @@ void test_pair_axial_isotropy_stencil()
     expect_true("pair_axial_isotropy.pair_order2_passes",!refused([](PIC::Config::Parameters&){}));
     expect_true("pair_axial_isotropy.standard_is_refused",
                 refused([](PIC::Config::Parameters& q){q.ohm_law=PIC::OhmLaw::Standard;}));
-    expect_true("pair_axial_isotropy.adjoint_a2_is_refused",
-                refused([](PIC::Config::Parameters& q){q.ohm_law=PIC::OhmLaw::AdjointA2;}));
-    expect_true("pair_axial_isotropy.order4_is_refused",
-                refused([](PIC::Config::Parameters& q){q.ohm_experimental_interpolation_order=4;}));
 }
 
 // Prescribed radial transport, with an independent characteristic solution.
@@ -8354,6 +8417,7 @@ int main(int argc, char** argv)
     run_test("config_refuses_the_isotropic_curl_under_pstd", test_config_refuses_the_isotropic_curl_under_pstd);
     run_test("field_time_integrator_configuration", test_field_time_integrator_configuration);
     run_test("hyper_energy_lua_is_read_only", test_hyper_energy_lua_is_read_only);
+    run_test("removed_ohm_laws_are_refused", test_removed_ohm_laws_are_refused);
     run_test("config_refuses_a_slice_index_outside_the_interior",
              test_config_refuses_a_slice_index_outside_the_interior);
     run_test("dump_species_reference_follows_the_declared_species",

@@ -26,14 +26,13 @@ inline double pressure_logarithmic_mean(double a, double b)
 
 inline bool thermodynamic_pressure_enabled(const Config::Parameters& p)
 {
-    // Проверенная ветвь Pair2: обычный Yee и перенос тепла без удержания
-    // эталонной температуры. Другие экспериментальные роторы и замыкания
-    // требуют собственного согласования градиента и работы давления.
+    // The verified Pair2 branch: ordinary Yee curls and heat transport without
+    // holding the reference temperature. Other curls and closures need their
+    // own matching of the pressure gradient and the pressure work.
     return !p.cold_electrons_enabled && !p.kappa_mode() && p.ohm_law == OhmLaw::Pair
            && p.rarefied_thermal_profile == RarefiedThermalProfile::NoReferenceHold
-           && p.ohm_experimental_interpolation_order == 2 && p.magnetic_field_alg == MagneticFieldAlg::FDTD
-           && !p.isotropic_curl_enabled && !p.curl_grid_filter_active() && !p.ohm_experimental_compatible_curl
-           && !p.ohm_experimental_density_split && !p.ohm_experimental_spectral_correction;
+           && p.magnetic_field_alg == MagneticFieldAlg::FDTD && !p.isotropic_curl_enabled
+           && !p.curl_grid_filter_active();
 }
 
 inline double electron_pressure_face_density(const Cell& a, const Cell& b, const Config::Parameters& p)
