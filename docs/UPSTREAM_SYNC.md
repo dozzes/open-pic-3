@@ -201,7 +201,7 @@ The verification tools differ from upstream `7ac8f6e5` as follows:
 | `tools/make_verification_report.py` | no `ion-beam-unstable` handler: `case_ion_beam`, its mode helpers, its dispatch entry and its case description are left out; the `--extra` help example names `linear-magnetosonic` instead of `ion-beam-unstable`. Everything else is upstream |
 | `tools/verify_inflow_density.py` | reads the dump with `numpy.genfromtxt`, since the upstream `dat_io` module is not carried |
 | `tools/Run-VerificationBenchmarks.ps1` | case manifest lists the 10 cases this repository ships and copies each verbatim (no shortening); unpacks archived grid dumps through `Expand-OpenPicGridDumps`; checks the inflow case through `tools/verify_inflow_density.py` and the magnetosonic and whistler cases through `tools/make_verification_report.py` run on one case; prints the expected and remaining time; deletes the directories of passed cases at the end |
-| `tools/lib/OpenPicTools.ps1` | upstream copy, except that `Expand-OpenPicGridDumps` restores only the whole-grid dump of the latest step, the one `Measure-GridMetrics.ps1` reads |
+| `tools/lib/OpenPicTools.ps1` | against `7ac8f6e5`: `Expand-OpenPicGridDumps` restores only the whole-grid dump of the latest step, the one `Measure-GridMetrics.ps1` reads, and `Invoke-OpenPicProcess` gives the engine an empty file as stdin, so that a failed run exits instead of waiting for a key in a hidden window. Both were ported to `open-pic-2` on 2026-12-19; once that commit is upstream, the file is byte-identical and no longer a delta |
 
 No longer deltas, because upstream has them too: the runner's reading of
 `inf`/`nan` grid values and its search for the binary in `build\` first

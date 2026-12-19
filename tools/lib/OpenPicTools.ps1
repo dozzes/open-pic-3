@@ -73,16 +73,26 @@ function Invoke-OpenPicProcess {
         [string]$LogPath
     )
 
-    $process = Start-Process -FilePath $FilePath `
-        -ArgumentList $Arguments `
-        -WorkingDirectory $WorkingDirectory `
-        -RedirectStandardOutput $LogPath `
-        -RedirectStandardError "$LogPath.err" `
-        -Wait `
-        -PassThru `
-        -WindowStyle Hidden
-
-    return $process.ExitCode
+    # stdin is an empty file. Otherwise -WindowStyle Hidden gives the process
+    # a console of its own, which open-pic takes for an interactive one: after
+    # a Lua error it then waits for a key in a window nobody sees, and the
+    # caller hangs instead of getting the exit code.
+    $emptyInput = [System.IO.Path]::GetTempFileName()
+    try {
+        $process = Start-Process -FilePath $FilePath `
+            -ArgumentList $Arguments `
+            -WorkingDirectory $WorkingDirectory `
+            -RedirectStandardInput $emptyInput `
+            -RedirectStandardOutput $LogPath `
+            -RedirectStandardError "$LogPath.err" `
+            -Wait `
+            -PassThru `
+            -WindowStyle Hidden
+        return $process.ExitCode
+    }
+    finally {
+        Remove-Item -LiteralPath $emptyInput -ErrorAction SilentlyContinue
+    }
 }
 
 # Restores the whole-grid dumps a run archived away, so that Measure-GridMetrics

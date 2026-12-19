@@ -62,10 +62,14 @@ if exist build\CMakeCache.txt set "GEN_BUILD="
 set "GEN_TESTS=-G Ninja"
 if exist build-tests\CMakeCache.txt set "GEN_TESTS="
 
-cmake -S . -B build %GEN_BUILD% -DCMAKE_BUILD_TYPE=Release || exit /b 1
+rem build\ holds the serial open-pic.exe that the verification runner uses; MPI
+rem builds go to build-mpi\. A build\ once configured with MPI keeps that in its
+rem cache, builds only open-pic_mpi.exe and leaves an old open-pic.exe next to
+rem it, so MPI is switched off here on every run.
+cmake -S . -B build %GEN_BUILD% -DCMAKE_BUILD_TYPE=Release -DOPENPIC_ENABLE_MPI=OFF || exit /b 1
 cmake --build build --config Release || exit /b 1
 
-cmake -S . -B build-tests %GEN_TESTS% -DCMAKE_BUILD_TYPE=Release -DOPENPIC_BUILD_TESTS=ON || exit /b 1
+cmake -S . -B build-tests %GEN_TESTS% -DCMAKE_BUILD_TYPE=Release -DOPENPIC_ENABLE_MPI=OFF -DOPENPIC_BUILD_TESTS=ON || exit /b 1
 cmake --build build-tests --config Release --target openpic_tests || exit /b 1
 ctest --test-dir build-tests -C Release --output-on-failure || exit /b 1
 

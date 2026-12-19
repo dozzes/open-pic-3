@@ -15,10 +15,14 @@ for tool in cmake ctest c++; do
     }
 done
 
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+# build/ holds the serial open-pic that the verification tools use; MPI builds
+# go to build-mpi/. A build/ once configured with MPI keeps that in its cache,
+# builds only open-pic_mpi and leaves an old open-pic next to it, so MPI is
+# switched off here on every run.
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPENPIC_ENABLE_MPI=OFF
 cmake --build build -j
 
-cmake -S . -B build-tests -DCMAKE_BUILD_TYPE=Release -DOPENPIC_BUILD_TESTS=ON
+cmake -S . -B build-tests -DCMAKE_BUILD_TYPE=Release -DOPENPIC_ENABLE_MPI=OFF -DOPENPIC_BUILD_TESTS=ON
 cmake --build build-tests -j --target openpic_tests
 ctest --test-dir build-tests --output-on-failure
 
