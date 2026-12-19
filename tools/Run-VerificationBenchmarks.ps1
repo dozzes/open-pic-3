@@ -138,7 +138,44 @@ function Copy-TaskForRun {
     }
 }
 
+# One notation for every metric: .NET's "E3" writes 1.000E+000 and a bare
+# double prints as 6.8350205E-16 or 0.
+function Format-Metric {
+    param($Value)
+    return ([double]$Value).ToString("0.000e+00", [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+# The check scripts print for a terminal of their own. The report heads each
+# case it builds with "== <case>" -- the FINE whistler check builds COARSE as
+# well -- and ends with the path of its index page. Only the lines about this
+# case are kept, at most the last three; the index path is returned apart and
+# printed once, in the summary.
+function Select-CheckLines {
+    param(
+        [string[]]$Lines,
+        [string]$CaseName
+    )
+
+    $section = $CaseName
+    $index = $null
+    $kept = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $Lines) {
+        if ($line -match '^== (.+)$') {
+            $section = $Matches[1].Trim()
+        } elseif ($line -match '^index: (.+)$') {
+            $index = $Matches[1].Trim()
+        } elseif ($section -eq $CaseName -and $line.Trim().Length -gt 0) {
+            $kept.Add($line.Trim())
+        }
+    }
+    return [pscustomobject]@{
+        Lines = @($kept | Select-Object -Last 3)
+        Index = $index
+    }
+}
+
 $results = New-Object System.Collections.Generic.List[object]
+$reportIndex = $null
 
 $expectedTotal = ($allCases | Measure-Object -Property Seconds -Sum).Sum
 Write-Host ("{0} cases, about {1:N1} min in all (run times of 2026-12-19):" -f $allCases.Count, ($expectedTotal / 60))
@@ -156,6 +193,7 @@ foreach ($caseSpec in $allCases) {
         $results.Add([pscustomobject]@{
             Case = $caseSpec.Name
             Status = "missing"
+            Seconds = 0
             RunDir = ""
         })
         continue
@@ -169,15 +207,17 @@ foreach ($caseSpec in $allCases) {
     Copy-TaskForRun -SourceMain $sourceMain -TargetDir $runDir
 
     Write-Host ""
-    Write-Host ("== [{0}/{1}] {2} (~{3} s; set: {4:N1} min elapsed, ~{5:N1} min left) ==" -f `
+    Write-Host ("[{0}/{1}] {2}  ~{3} s  (set: {4:N1} min elapsed, ~{5:N1} min left)" -f `
         $caseIndex, $allCases.Count, $caseSpec.Name, $caseSpec.Seconds,
         $setClock.Elapsed.TotalMinutes, ($expectedLeft / 60))
+    $caseClock = [System.Diagnostics.Stopwatch]::StartNew()
     $exitCode = Invoke-OpenPicProcess -FilePath $OpenPic -Arguments @("main.lua") -WorkingDirectory $runDir -LogPath $logPath
     if ($exitCode -ne 0) {
-        Write-Host "RUN FAIL exit=$exitCode"
+        Write-Host "    RUN FAIL   exit code $exitCode; see $logPath.err"
         $results.Add([pscustomobject]@{
             Case = $caseSpec.Name
             Status = "run_fail"
+            Seconds = [int]$caseClock.Elapsed.TotalSeconds
             RunDir = $runDir
         })
         continue
@@ -204,7 +244,15 @@ foreach ($caseSpec in $allCases) {
         $metricJson = & $Measure @measureArgs
         $metric = (@($metricJson) -join "`n") | ConvertFrom-Json
     } catch {
-        Write-Host "METRIC ERROR: $($_.Exception.Message)"
+        Write-Host "    METRIC ERROR  $($_.Exception.Message)"
+    }
+    if ($null -ne $metric -and $metric.Ok) {
+        Write-Host ("    grid   rows={0}  NP_mean={1}  UP_rms={2}  E_rms={3}  divB_Linf={4}" -f `
+            $metric.Metrics.rows,
+            (Format-Metric $metric.Metrics.NP_mean),
+            (Format-Metric $metric.Metrics.UP_rms),
+            (Format-Metric $metric.Metrics.E_rms),
+            (Format-Metric $metric.Metrics.divB_Linf))
     }
 
     $hasPythonCheck = $caseSpec.PSObject.Properties.Name -contains "PythonCheck"
@@ -216,12 +264,33 @@ foreach ($caseSpec in $allCases) {
         })
         $checkArgs[0] = Join-Path $RepoRoot $checkArgs[0]
         if ($null -eq $python) {
-            Write-Host "CHECK ERROR: python not found on PATH; $($caseSpec.PythonCheck[0]) cannot run"
+            Write-Host "    CHECK ERROR  python not found on PATH; $($caseSpec.PythonCheck[0]) cannot run"
             $checkOk = $false
         } else {
-            # Both scripts end with the measured value and the verdict.
-            & $python.Source @checkArgs | Select-Object -Last 3 | ForEach-Object { Write-Host "  $_" }
-            $checkOk = ($LASTEXITCODE -eq 0)
+            # The scripts write UTF-8 (omega, Omega, plus-minus). PowerShell
+            # decodes a program's output with [Console]::OutputEncoding, by
+            # default the console's OEM code page, which turns those into
+            # mojibake, so it reads UTF-8 for the length of the call.
+            $savedEncoding = [Console]::OutputEncoding
+            $savedPythonEncoding = $env:PYTHONIOENCODING
+            try {
+                [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+                $env:PYTHONIOENCODING = "utf-8"
+                $checkOutput = @(& $python.Source @checkArgs)
+                $checkOk = ($LASTEXITCODE -eq 0)
+            } finally {
+                [Console]::OutputEncoding = $savedEncoding
+                $env:PYTHONIOENCODING = $savedPythonEncoding
+            }
+            $check = Select-CheckLines -Lines $checkOutput -CaseName $caseSpec.Name
+            if ($check.Index) {
+                $reportIndex = $check.Index
+            }
+            $label = "check"
+            foreach ($line in $check.Lines) {
+                Write-Host ("    {0,-6} {1}" -f $label, $line)
+                $label = ""
+            }
         }
     }
 
@@ -230,45 +299,51 @@ foreach ($caseSpec in $allCases) {
         # beyond exit code and a parseable dump; label them so the summary
         # is not read as physics.
         $status = if ($caseSpec.Expectation -eq "None" -and -not $hasPythonCheck) { "smoke_ok" } else { "pass" }
-        Write-Host ("{0} rows={1} NP_mean={2:E3} UP_rms={3:E3} E_rms={4:E3} divB_Linf={5}" -f `
-            $status.ToUpper(),
-            $metric.Metrics.rows,
-            $metric.Metrics.NP_mean,
-            $metric.Metrics.UP_rms,
-            $metric.Metrics.E_rms,
-            $metric.Metrics.divB_Linf)
-        $results.Add([pscustomobject]@{
-            Case = $caseSpec.Name
-            Status = $status
-            RunDir = $runDir
-        })
+    } elseif ($null -ne $metric -and $metric.Ok) {
+        $status = "check_fail"
     } else {
-        Write-Host "METRIC FAIL"
+        $status = "metric_fail"
         if ($null -ne $metric) {
-            @($metric.Failures) | ForEach-Object { Write-Host " - $_" }
+            @($metric.Failures) | ForEach-Object { Write-Host "    - $_" }
         }
-        $results.Add([pscustomobject]@{
-            Case = $caseSpec.Name
-            Status = "metric_fail"
-            RunDir = $runDir
-        })
     }
+    $seconds = [int]$caseClock.Elapsed.TotalSeconds
+    Write-Host ("    {0,-6} {1} s" -f $status.ToUpper(), $seconds)
+    $results.Add([pscustomobject]@{
+        Case = $caseSpec.Name
+        Status = $status
+        Seconds = $seconds
+        RunDir = $runDir
+    })
 }
 
 # Passed run directories go only now: the check of whistler-dispersion-fine
 # reads the COARSE run of the same set.
+$removed = 0
 if (-not $KeepArtifacts) {
     foreach ($result in $results) {
         if ($result.Status -in @("pass", "smoke_ok") -and $result.RunDir) {
             Remove-Item -LiteralPath $result.RunDir -Recurse -Force
-            $result.RunDir = "(removed)"
+            $result.RunDir = ""
+            $removed++
         }
     }
 }
 
 Write-Host ""
 Write-Host ("Summary ({0:N1} min):" -f $setClock.Elapsed.TotalMinutes)
-$results | Format-Table -AutoSize
+$columns = @("Case", "Status", "Seconds")
+if (@($results | Where-Object { $_.RunDir }).Count -gt 0) {
+    $columns += "RunDir"
+}
+Write-Host (($results | Format-Table -Property $columns -AutoSize | Out-String -Width 4096).TrimEnd())
+Write-Host ""
+if ($removed -gt 0) {
+    Write-Host "Run directories of the $removed passed cases removed; -KeepArtifacts keeps them."
+}
+if ($reportIndex) {
+    Write-Host "Report: $reportIndex"
+}
 
 $failed = @($results | Where-Object { $_.Status -notin @("pass", "smoke_ok") })
 if ($failed.Count -gt 0) {
