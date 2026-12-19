@@ -212,7 +212,7 @@ The verification tools differ from upstream `2a48c8af` as follows:
 |---|---|
 | `tools/make_verification_report.py` | the `ion-beam-unstable` handler of upstream `79c3c06e` without its branch for the deleted `ION_BEAM_RESONANT`; the theory files it cites are under `docs/model/`, not `docs/paper/`. Everything else is upstream |
 | `tools/verify_inflow_density.py` | reads the dump with `numpy.genfromtxt`, since the upstream `dat_io` module is not carried |
-| `tools/Run-VerificationBenchmarks.ps1` | without upstream's three smoke runs of cases outside `04_VERIFICATION` (`01_BASELINE` ×2, `03_DIPOLE`), which this repository does not carry, and so without `-TimeSteps`, the shortening of a copied case and the "time not measured" label; the manifest lists the 10 cases of the runner and copies each verbatim. Everything else is upstream |
+| `tools/Run-VerificationBenchmarks.ps1` | without upstream's three smoke runs of cases outside `04_VERIFICATION` (`01_BASELINE` ×2, `03_DIPOLE`), which this repository does not carry, and so without `-TimeSteps`, the shortening of a copied case and the "time not measured" label; the manifest lists the 10 cases of the runner and copies each verbatim. Until upstream commits the same change, also: in a git checkout a case directory is copied without the files git ignores, so the outputs of a run by hand (`out.log`, `energy.txt`, `opic_config.txt`) stay behind. Everything else is upstream |
 
 No longer deltas, because upstream has them too: the runner's reading of
 `inf`/`nan` grid values and its search for the binary in `build\` first

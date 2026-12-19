@@ -133,8 +133,33 @@ function Copy-TaskForRun {
     # shortening a verification run invalidates exactly the physics it measures.
     New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
     $sourceDir = Split-Path -Parent $SourceMain
-    Get-ChildItem -LiteralPath $sourceDir -File | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $TargetDir $_.Name) -Force
+
+    # A case run by hand in its own directory leaves outputs there (out.log,
+    # energy.txt, opic_config.txt); copied along, they would sit in the run
+    # directory next to the new ones. In a git checkout only the files git
+    # keeps are copied: tracked ones and new ones not yet added, never ignored
+    # ones. Outside a checkout (a source archive) every file is copied.
+    # git runs in the repository root with the case directory as a path
+    # relative to it: started inside the case directory, it follows a
+    # junction such as sim -> D:\... and finds no repository there.
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $rootPrefix = $RepoRoot.TrimEnd('\') + '\'
+    $names = $null
+    if ($null -ne $git -and (Test-Path -LiteralPath (Join-Path $RepoRoot ".git")) -and
+        [System.IO.Path]::GetFullPath($sourceDir).StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $relDir = [System.IO.Path]::GetFullPath($sourceDir).Substring($rootPrefix.Length).Replace('\', '/')
+        $listed = @(& $git.Source -C $RepoRoot ls-files --cached --others --exclude-standard -- $relDir)
+        if ($LASTEXITCODE -ne 0) {
+            throw "git ls-files failed for $relDir (exit code $LASTEXITCODE)"
+        }
+        # Files of the case directory itself, not of its subdirectories.
+        $names = @($listed | Where-Object { $_.StartsWith("$relDir/") } |
+            ForEach-Object { $_.Substring($relDir.Length + 1) } | Where-Object { $_ -notmatch '/' })
+    } else {
+        $names = @(Get-ChildItem -LiteralPath $sourceDir -File | ForEach-Object { $_.Name })
+    }
+    foreach ($name in $names) {
+        Copy-Item -LiteralPath (Join-Path $sourceDir $name) -Destination (Join-Path $TargetDir $name) -Force
     }
 }
 
