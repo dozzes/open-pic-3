@@ -199,10 +199,10 @@ function P.on_step(t, st, state)
             utils.move_into("./diag", kept)
         else
             utils.copy_into("./diag", kept)
-            local archive_name = string.format("%d.7z", t)
-            -- LZMA2 at -mx3, not the deflate-fastest a zip gets. What is being
-            -- packed is %e text: a few hundred bytes a line, the same exponents
-            -- and the same digit shapes line after line, which LZMA2 models far
+            -- utils.pack_dat_files packs with LZMA2 at -mx3, not the
+            -- deflate-fastest a zip gets. What is being packed is %e text: a
+            -- few hundred bytes a line, the same exponents and the same digit
+            -- shapes line after line, which LZMA2 models far
             -- better than deflate. A real 407 MB step packs to 51 MB instead of
             -- 95 (8.0x against 4.3x) for 3.1 s instead of 2.3 -- eight tenths of
             -- a second the step that just wrote those 407 MB does not feel.
@@ -215,25 +215,11 @@ function P.on_step(t, st, state)
             -- reaches that far. Measured, packing the step solid and packing it
             -- file by file come out the same size, so that redundancy is simply
             -- paid for three times here.
-            -- -bso0 -bsp0 silence 7-Zip's banner, file list and progress meter.
+            --
             -- os.execute gives the child this run's own stdout, which is the one
-            -- stream console_write owns, so without these the archiver writes
-            -- over the progress bar. Its errors (-bse) are left alone: if the
-            -- archive fails, the reason is worth more than a clean bar, and the
-            -- WARNING below says only that it failed.
-            local archive = string.format(
-                "7z a -t7z -mx3 -mmt16 -bso0 -bsp0 %s *.dat", archive_name)
-            local ok, _, exit_code = os.execute(archive)
-            local archive_command_succeeded =
-                (ok == true and (exit_code == nil or exit_code == 0)) or ok == 0
-
-            local probe = archive_command_succeeded and io.open(archive_name, "rb") or nil
-            if probe ~= nil then
-                probe:close()
-                os.execute(utils.RM .. " *.dat")
-            else
-                print("WARNING: diagnostics archive was not created; keeping *.dat files")
-            end
+            -- stream console_write owns; pack_dat_files silences 7-Zip there so
+            -- that it does not write over the progress bar.
+            utils.pack_dat_files(string.format("%d.7z", t))
             -- The bar note goes away together with the work it announced.
             if opic_progress_note then opic_progress_note("") end
         end

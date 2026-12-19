@@ -214,6 +214,9 @@ function P.run(params)
     pic_parameters.save_grid_z_plains = default(params.save_grid_z_plains, true)
     pic_parameters.push_method = ParticlePushAlg.Boris
     pic_parameters.scatter_method = params.scatter_alg or ScatterAlg.Standard
+    -- OhmLaw.Pair with the Standard scatter runs its particles on
+    -- CompatibleQuadratic (Parameters::resolve_particle_operator).
+    pic_parameters.ohm_law = params.ohm_law or OhmLaw.Standard
     pic_parameters.magnetic_field_alg = params.magnetic_field_alg or MagneticFieldAlg.FDTD
     pic_parameters.field_time_integrator = params.field_time_integrator or FieldTimeIntegrator.MidpointPredictorCorrector
     pic_parameters.field_substeps = default(params.field_substeps, 1)

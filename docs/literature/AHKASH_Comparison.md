@@ -106,12 +106,13 @@ whistler test of Section 5 answers this.
 
 The cases are `sim/tasks/04_VERIFICATION/WHISTLER_DISPERSION/COARSE` and
 `.../FINE`. Both have a uniform background plasma with
-`n0 = 1e15 cm^-3`, protons, `B0 = 100 G` along z, and no cloud. Both use
-a box of seven wavelengths with `k * d_i = 0.5`. The only difference is
+`n0 = 1e15 cm^-3`, protons, `B0 = 100 G` along z, and no cloud. Both hold
+seven wavelengths along z with `k * d_i = 0.5`. The only difference is
 the cell size: `h = 2 d_i` in COARSE (coarse regime) and `h = d_i` in
-FINE (resolving regime). The step is the same in both,
-`tau = 0.02 / Omega_ci = 2.088e-8 s`, about 491 steps per wave period.
-Each run makes 1500 steps, about 3.06 periods.
+FINE (resolving regime). The wave depends on z only, so 12 nodes across
+are enough. The step is the same in both,
+`tau = 0.02 / Omega_ci = 2.088e-8 s`. Each run makes 500 steps,
+`10 / Omega_ci`.
 
 The seed is a circularly polarized perturbation,
 
@@ -119,58 +120,59 @@ The seed is a circularly polarized perturbation,
 Bx = 1e-6 * B0 * cos(k z),   By = 1e-6 * B0 * sin(k z)
 ```
 
-which excites the right-hand (whistler) branch alone. AHKASH §3.2 uses
-the same seed, with amplitude `1e-3 B0`. The analytic frequency of the
-whistler branch,
+with no velocity perturbation. AHKASH §3.2 uses the same seed, with
+amplitude `1e-3 B0`. It is not an eigenmode of either parallel branch,
+so it excites both:
 
 ```text
-omega = V_A * k * ( sqrt(1 + (k d_i / 2)^2) + k d_i / 2 )
+omega = V_A * k * ( sqrt(1 + (k d_i / 2)^2) +/- k d_i / 2 )
 ```
 
-is `omega = 613417.06 rad/s`, `f = 97628.36 Hz`. In normalized units
-this is the relation `omega_R^2 = k^2 (1 + omega_R)` quoted in AHKASH
-§3.2.
+the whistler (`+`, `0.6404 Omega_ci`) and the ion-cyclotron wave (`-`,
+`0.3904 Omega_ci`). The whistler relation in normalized units is
+`omega_R^2 = k^2 (1 + omega_R)`, as quoted in AHKASH §3.2.
 
 ### 5.2 Method
 
-The probe is one cell. Since the seed depends on z only, every cell of
-a z = const plane carries the same signal. The frequency is the peak
-of the discrete Fourier transform of `Bx(t) + i By(t)` over the whole
-run. Timing the zero crossings of `Bx(t)` over the first cycle is not
-used: in both runs the modulus `|Bx + i By|`, constant for a pure
-circular mode, dips to 0.27–0.40 of its initial value around the
-second period and recovers by the third. A one-cycle period therefore
-depends on where in that envelope it is read.
+`tools/make_verification_report.py` takes the plane mean of
+`Bx + i By` at the box centre and fits it with two lines,
+`A1 exp(-i w1 t) + A2 exp(-i w2 t)`. A Fourier transform of a record
+about five periods long cannot separate the two lines, so the fit gives
+the frequencies.
+
+The scheme's discrete relation along `B0` is the formula above with `k`
+replaced by the Yee symbol `(2/h) sin(kh/2)`. Along z the ions sit on the
+planes of the transverse faces, so deposit and gather do not smooth
+along the wave, and the face averages of Ohm's law run across it.
 
 ### 5.3 Results
 
-Measured on 2026-07-13:
+Measured on 2026-12-16 (box 45³ for COARSE), fitted over the first
+`10 / Omega_ci`:
 
-| Case   | h / d_i | f_peak (Hz) | error vs analytic |
-|--------|---------|-------------|-------------------|
-| COARSE | 2.0     | 94870       | −2.83 %           |
-| FINE   | 1.0     | 95860       | −1.81 %           |
+| Case   | h / d_i | whistler, Omega_ci | ion cyclotron, Omega_ci |
+|--------|---------|--------------------|-------------------------|
+| theory | —       | 0.6404             | 0.3904                  |
+| COARSE | 2.0     | 0.6080 (−5.1 %)    | 0.3781 (−3.1 %)         |
+| FINE   | 1.0     | 0.6322 (−1.3 %)    | 0.3873 (−0.8 %)         |
 
-The full spectrum, from −300 to +300 kHz, shows no second discrete
-line in either run. With about three periods of data, the frequency
-resolution of the transform is about 32 kHz, too coarse to separate a
-nearby second line if one exists. The origin of the amplitude
-modulation therefore remains unexplained. It does not move the carrier
-frequency enough to change the conclusion.
+The error falls by a factor of 3.9 on both lines when `h` is halved,
+second order in `h`. Against the discrete relation, the measured
+frequencies of the 12×12×45 COARSE box differ by +0.0045 % (whistler)
+and +0.0064 % (ion cyclotron), the same as in FINE; that remainder is
+the time step's.
 
 ### 5.4 Conclusion
 
-The carrier-frequency error decreases from −2.83 % to −1.81 % when `h`
-is halved from `2 d_i` to `d_i`. Refining the grid improves the result
-instead of degrading it, consistent with a dispersion error that falls
-with `k h`. At `k d_i = 0.5`, the leapfrog scheme reproduces the
-whistler branch to within 3 % in both regimes. The test shows no sign
-that the time integration loses accuracy in the resolving regime.
+The dispersion error of the parallel branches is the spatial error of
+the Yee differences, and it falls with `h` at second order. Refining the
+grid from `2 d_i` to `d_i` improves the result instead of degrading it;
+the time integration loses no accuracy in the resolving regime.
 
-These numbers were obtained with the code of July 2026. Both cases are
-part of `tools/Run-VerificationBenchmarks.ps1`, but the runner applies
-no frequency criterion to them. The frequency is measured separately
-from the archived whole-grid dumps.
+Both cases are part of `tools/Run-VerificationBenchmarks.ps1`. The
+report applies the criterion: both frequencies within 0.1 % of the
+discrete ones, and, in FINE, a convergence order between 1.5 and 2.5 on
+both lines.
 
 ## Sources
 

@@ -214,7 +214,8 @@ The engine writes one `.dat` file per saved field quantity per time step.  A
 long run produces thousands of files.  At each save step, `verification_diag.lua`
 copies the relevant cross-section planes into `diag/` (one shell, `utils.copy_into`), then packs all `.dat` files
 into a timestep-named `.7z` archive and removes the originals, keeping the
-working directory clean.  The name is the step, and in a current run
+working directory clean.  Without 7-Zip on `PATH`, `utils.pack_dat_files` keeps
+the `.dat` files unpacked in place.  The name is the step, and in a current run
 everything inside stands at that step; in older runs the fields, and in the
 oldest the particles and moments too, are half a step older than the name
 suggests — see *Time integration* below, and read the frame time from

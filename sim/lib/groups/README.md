@@ -563,7 +563,8 @@ the Tecplot converter of the development repository
 (`tools/export_volume_tecplot.py`) turns into a Tecplot 360 transient zone
 sequence. A volume snapshot is hundreds of megabytes that only Tecplot reads, so
 these steps are packed into `<step>.7z` — that archive is the one thing
-`"volume"` changes about the save step.
+`"volume"` changes about the save step. Without 7-Zip on `PATH` the files stay
+unpacked in the case directory.
 
 Any other output name a case states — a misspelling, or a setting this library
 does not have — stops the run before it starts, together with every other
@@ -578,7 +579,7 @@ completion and produces no front.
 | `physics.lua` | `derive_scales()`: background group defines `V_A0`/`h`/CFL scales, each beam gets its own `RL`/`Rb`/`Rg`/`Tt`/`Delta`, case `Tt` = min over beams (absent with no beam). `build_domain()`: grid, group centers, box center and background particle count, from the box the case stated in between; publishes `state.W_ref`, the energy the diagnostics normalize by — the beams' total `W0`, or with no beam the kinetic energy of one box volume of the incoming flow |
 | `init_particles.lua` | `(config.geometry, macro_packing) -> placement_fn` dispatch table (`ellipsoid/lattice`, `ellipsoid/shells`, `cone/lattice`, `uniform_lattice/lattice`); each placement reads `config.motion` itself through a `velocity_at` of its own; the 8-octant mirroring every variant uses to build its lattice fast is an implementation detail, neither a geometry nor a packing; owns the region volume/count/membership helpers, so the volume the density is divided by, the macroparticles reserved, the points placed and the holes the background leaves cannot disagree; owns the geometry counting functions `sim/lib/parts_count.lua` provides for the older `verification_common.lua` consumer instead |
 | `init_field.lua` | dipole/planet shapes center on the first beam, or on the box center when there is none; Te fill asks `init_particles.point_in_region` about every beam |
-| `diag.lua` | energy normalization = `state.W_ref`; moves the slices `state.grid_output` named into `./diag`, and packs the step into `<step>.7z` only when the case asked for the volume; the front diagnostics in `tools/` run only when there is a beam for them to measure |
+| `diag.lua` | energy normalization = `state.W_ref`; moves the slices `state.grid_output` named into `./diag`, and packs the step into `<step>.7z` only when the case asked for the volume (without 7-Zip on `PATH` the files stay unpacked); the front diagnostics in `tools/` run only when there is a beam for them to measure |
 | `callbacks.lua` / `bound_cond.lua` | inflow/boundary conditions read the background group found by role, not by name |
 | `applicability.lua` | shot-noise check loops over every group |
 | `params_log.lua` | loops over `state.groups` instead of printing a fixed cloud/backgr pair |

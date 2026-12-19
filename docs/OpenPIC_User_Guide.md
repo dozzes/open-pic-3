@@ -190,95 +190,79 @@ directory to the executable, so run it through `ctest` or from the build tree.
 
 ### Run verification benchmark tasks
 
-Each case is a self-contained run directory, run individually with the built
-executable.
+All cases run through one script (Windows). It runs each case in a fresh
+directory `VV_<case>_<stamp>` next to the case, checks the result and ends with
+a Summary table; `-KeepArtifacts` keeps the run directories, which the report
+below needs:
+
+```text
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\Run-VerificationBenchmarks.ps1 -KeepArtifacts
+```
+
+`-Case <name>[,<name>...]` runs only the named cases (the names are those in
+the table below); `-OpenPic <path>` picks the executable (default:
+`build\bin\Release\open-pic.exe`, then `build-tests\bin\Release\open-pic.exe`).
+The whole set takes about 8 minutes; the runner prints the cases with their
+expected times first, and the case number and the time left before each case.
+It checks every case against its criterion: the uniform-equilibrium and the
+two div B cases itself, the inflow case through
+`tools/verify_inflow_density.py`, and the magnetosonic and whistler cases
+through the report script below, run on that one case (so the runner needs
+the report's Python packages). The convergence order of
+`whistler-dispersion-fine` is measured against `whistler-dispersion-coarse` of
+the same set, so `-Case` must name both.
+
+The report then measures every case against its criterion and writes an HTML
+page per case (setup, criterion, PASS/FAIL, plots, animations) with an index at
+`sim\tasks\04_VERIFICATION\VV_report_<stamp>\index.html`:
+
+```text
+python tools\make_verification_report.py sim\tasks\04_VERIFICATION
+```
+
+It needs Python with numpy, scipy, pandas, matplotlib and Pillow, and `7z` on
+PATH if the runs packed their whole-grid dumps into `<step>.7z`. A case run by
+hand in its own directory is added with `--extra <name>=<case directory>`.
+
+A single case can also be run by hand from its directory:
 
 Windows:
 
 ```text
-build\bin\Release\open-pic.exe sim\tasks\04_VERIFICATION\UNIFORM_EQUILIBRIUM\main.lua
+cd /d sim\tasks\04_VERIFICATION\UNIFORM_EQUILIBRIUM
+..\..\..\..\build\bin\Release\open-pic.exe main.lua
 ```
 
 Linux:
 
 ```bash
-build/bin/Release/open-pic sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM/main.lua
+cd sim/tasks/04_VERIFICATION/UNIFORM_EQUILIBRIUM
+../../../../build/bin/Release/open-pic main.lua
 ```
 
-Then inspect the resulting `diag/*.dat` files in that task's own directory
-(see [Diagnostics](#11-diagnostics)) against the expectation described for
-that case below. All cases are single-process only (`verify.run()`
-enforces this) and most complete in seconds; `ION_BEAM_RESONANT` is the
-exception (tens of thousands of steps, on the order of hours).
+All cases are single-process only (`verify.run()` enforces this).
 
 ### Verification tasks
 
-What each case under `sim/tasks/04_VERIFICATION/` checks, from its own
-`main.lua`:
+What each case under `sim/tasks/04_VERIFICATION/` checks. The `main.lua`
+header of each case gives the derivation and the measured numbers behind its
+criterion.
 
-- **`UNIFORM_EQUILIBRIUM`** (and the **`UNIFORM_EQUILIBRIUM_NGP`** /
-  **`UNIFORM_EQUILIBRIUM_TSC`** variants): a spatially uniform background
-  plasma in a uniform `Bz0` should stay uniform after a few push/deposit/
-  field-solve cycles (4 steps) — a basic equilibrium/no-self-excitation
-  check. The three variants exercise the three particle-shape functions:
-  standard CIC, `ScatterAlg.NGP`, and `ScatterAlg.TSC`.
-- **`FIELD_LOOP_DIVB`**: seeds a localized circular in-plane `B`
-  perturbation (a "field loop") on top of a uniform background with a
-  small flow, over 8 steps — checks that the FDTD Faraday update does not
-  introduce spurious field structure from a compact, non-trivial `B` seed.
-- **`LINEAR_ALFVEN`**: seeds a small-amplitude sinusoidal transverse
-  velocity/`B` perturbation aligned with `B0` (a linear parallel-Alfven-wave
-  initial condition), 8 steps — sanity check of linear, non-compressive
-  wave propagation.
-- **`LINEAR_MAGNETOSONIC`**: seeds a compressive sinusoidal density/`|B|`
-  perturbation transverse to the propagation direction (a linear
-  magnetosonic-wave-like initial condition), 8 steps — sanity check of
-  linear, compressive wave propagation.
-- **`ORSZAG_TANG_2D`**: the classic Orszag-Tang vortex initial condition
-  (sinusoidal velocity and magnetic field in the x-y plane), run for 8
-  steps — a short smoke check that this well-known non-trivial 2D
-  initial condition evolves without immediately blowing up; not a full
-  nonlinear-turbulence validation at this step count.
-- **`HYBRID_CONDITION_H_GT_CWPI/VALID`** and **`.../VIOLATED`**: the same
-  parallel-Alfven-wave seed as `LINEAR_ALFVEN`, run at two background
-  densities so that the grid spacing `h` is either larger than the ion
-  inertial length `c/omega_pi` (`VALID`, printed as `h/(c/Wpi)`) or smaller
-  than it (`VIOLATED`). Documents/exercises the hybrid-PIC resolution
-  validity condition `h > c/omega_pi` rather than asserting a pass/fail
-  physics result by itself.
-- **`INFLOW_DENSITY_CONSERVATION`**: audits the X-axis particle-injection
-  mechanism (`inject_background_particles` / `add_inflow_plane_x`). A
-  uniform background stream drifts through a field-free box (`Bz0 = 0`)
-  and exits at the far wall; the check is whether inflow replenishment
-  keeps the interior density at `backgr_dens` over 2000 steps (5 full
-  box-crossings) instead of draining. Long relative to the other cases
-  because it needs several steady-state injection cycles, not one wave
-  period.
-- **`ION_BEAM_RESONANT`**: a two-population setup — a drifting ion "beam"
-  as the `backgr` group (using the x-inflow mechanism above to stay
-  replenished) plus a static "core" population as an `extra_group` — with
-  a circularly-polarized seed field tuned to the resonance condition of
-  the electromagnetic ion/ion beam instability. This is the hybrid-PIC
-  analog of the two-stream instability (OpenPIC's electrons are an exactly
-  massless fluid, so no electrostatic two-stream mode exists here). Checks
-  for genuine exponential growth of the transverse field at the predicted
-  resonant wavenumber with the correct polarization sense, over ~47000
-  steps (~5 e-folds) — by far the most expensive of the 11 cases.
-- **`WHISTLER_DISPERSION/COARSE`** and **`.../FINE`**: seeds a
-  circularly-polarized `B` perturbation around `Bz0` (selecting only the
-  right-hand/whistler branch) and compares the numerically measured
-  rotation period (from `Bx` zero-crossings in the saved grid time series)
-  against the analytic parallel whistler dispersion relation `omega = V_A
-  k (sqrt(1+(k d_i/2)^2) + k d_i/2)`. `COARSE` uses `h = 2 d_i`, `FINE`
-  uses `h = d_i` (same `k`, same box) — comparing the two also checks
-  whether finer resolution improves dispersion accuracy in the regime
-  where the hybrid approximation is least valid.
+| Runner name | Directory | Setup | Criterion |
+| --- | --- | --- | --- |
+| `uniform-equilibrium`, `-ngp`, `-tsc` | `UNIFORM_EQUILIBRIUM`, `_NGP`, `_TSC` | Uniform plasma at rest in a uniform `Bz0`, 17³ nodes, 4 steps; default CIC, `ScatterAlg.NGP` and `ScatterAlg.TSC` particle shapes | Runner: \|NP_mean − 1\|, rms NP error, rms ion velocity, rms E and max \|div B\| all ≤ 5·10⁻² in normalized units |
+| `linear-magnetosonic` | `LINEAR_MAGNETOSONIC` | Fast wave across `B0 = 100 G`, k·d_i = 0.283 (16 cells per wavelength), 129×12×12 nodes, 2250 steps (two periods) | Runner and report: frequency fitted to B_z(t) at the box centre within 0.5 % of the Standard scheme's discrete frequency ω_d, which is 3.48 % below k·V_A |
+| `linear-magnetosonic-pair2` | `LINEAR_MAGNETOSONIC_PAIR2` | The same wave with `ohm_law = OhmLaw.Pair` (Pair2) and its CompatibleQuadratic particle shape | Runner and report: within 0.5 % of Pair2's discrete frequency, 2.37 % below k·V_A |
+| `field-loop-divb` | `FIELD_LOOP_DIVB` | Weak field loop on `Bz0` carried by a uniform flow, 33³ nodes, 8 steps | Runner: max \|div B\| ≤ 10⁻³ at the last step |
+| `orszag-tang-2d` | `ORSZAG_TANG_2D` | Small-amplitude Orszag-Tang-type field and flow on a guide field, 33³ nodes, 8 steps; linear, so not the nonlinear vortex problem | Runner: max \|div B\| ≤ 10⁻³ at the last step |
+| `inflow-density-conservation` | `INFLOW_DENSITY_CONSERVATION` | Field-free plasma drifting along x through a 21-node box, injected at the inflow wall, 2000 steps | Runner and report: density at the box centre within 2 % of the background after 3 warm-up records (`tools/verify_inflow_density.py`) |
+| `whistler-dispersion-coarse` | `WHISTLER_DISPERSION/COARSE` | Circularly polarized seed on `Bz0`, k·d_i = 0.5, h = 2·d_i, 12×12×45 nodes, 500 steps; the seed excites the whistler and the ion-cyclotron wave | Runner and report: both frequencies of a two-line fit within 0.1 % of the Standard scheme's discrete ones (the cold-plasma relation with k → (2/h)·sin(kh/2)) |
+| `whistler-dispersion-fine` | `WHISTLER_DISPERSION/FINE` | The same at h = d_i, 12×12×89 nodes | Runner and report: as COARSE, and the convergence order to the cold-plasma relation between COARSE and FINE in 1.5–2.5 on both lines |
 
-None of these cases currently print an automated `PASS`/`FAIL` verdict;
-checking the result means reading the relevant `diag/*_grd_*.dat` time
-series (as described per case above) against the expectation stated in
-that case's own `main.lua` header comment. For diffing a run's output
-against a stored baseline instead of an analytic expectation, see
+The discrete-frequency criteria hold the scheme's known dispersion error at its
+present level: a change of the scheme that moves the frequencies by more than
+the bound fails the case. For diffing a run's output against a stored baseline
+instead of an analytic expectation, see
 [Regression testing](#regression-testing) below.
 
 ### Regression testing

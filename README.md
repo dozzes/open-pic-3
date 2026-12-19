@@ -241,6 +241,10 @@ Ubuntu/Linux:
 * `libopenmpi-dev` and `openmpi-bin` for MPI-enabled builds
 * Run all commands from a regular terminal; see [Quick Start (Ubuntu)](#quick-start-ubuntulinux) for the full sequence
 
+Optional, both platforms:
+
+* 7-Zip (`7z` on PATH). When a case saves the whole grid, each save step is packed into `<step>.7z`, which is 8 to 18 times smaller than the raw dumps on the cases measured. Without 7-Zip the run prints one note and keeps the dumps unpacked; the verification report and the benchmark runner read them either way.
+
 ### Standard Build
 
 Windows:
@@ -456,7 +460,7 @@ cmake --build build-tests --config Release --target openpic_tests
 ctest --test-dir build-tests -C Release --output-on-failure
 ```
 
-All 13 verification cases run through one script (Windows, after
+All 10 verification cases run through one script (Windows, after
 `tools\build_and_test.cmd`). With `-KeepArtifacts` each run stays next to its
 case as `VV_<case>_<stamp>`; the script ends with a Summary table:
 
@@ -464,11 +468,18 @@ case as `VV_<case>_<stamp>`; the script ends with a Summary table:
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\Run-VerificationBenchmarks.ps1 -KeepArtifacts
 ```
 
-The two whistler cases take the longest (about 7 and 48 minutes).
+The whole set takes about 8 minutes; the two magnetosonic cases take the
+longest (about 2 and 3 minutes). The runner prints the cases with their
+expected times first and the case number and the time left before each case.
+It checks every case against its criterion: the uniform-equilibrium and div B
+cases itself, the inflow case through `tools/verify_inflow_density.py`, and the
+magnetosonic and whistler cases through the report script below, run on that
+one case. It therefore needs the report's Python packages.
 An HTML report of the latest set of runs, with a description of each case, its
-criterion, plots and animations, is written to
+criterion, the PASS/FAIL verdict, plots and animations, is written to
 `sim\tasks\04_VERIFICATION\VV_report_<stamp>\index.html`
-(needs Python with numpy, scipy, pandas, matplotlib and Pillow, and `7z` in PATH):
+(needs Python with numpy, scipy, pandas, matplotlib and Pillow, and `7z` in PATH
+if the runs packed their dumps):
 
 ```text
 python tools\make_verification_report.py sim\tasks\04_VERIFICATION
@@ -486,18 +497,17 @@ for the complete verification and regression-checking workflow.
 | Uniform equilibrium (CIC) | `UNIFORM_EQUILIBRIUM` | A spatially uniform background plasma stays uniform: no spurious force from particle push, deposition, or field solve (default CIC particle shape) |
 | Uniform equilibrium (NGP) | `UNIFORM_EQUILIBRIUM_NGP` | Same equilibrium check with nearest-grid-point deposition |
 | Uniform equilibrium (TSC) | `UNIFORM_EQUILIBRIUM_TSC` | Same equilibrium check with triangular-shaped-cloud deposition |
-| Linear Alfvén wave | `LINEAR_ALFVEN` | Numerical Alfvén-wave dispersion vs. the analytic Alfvén speed |
-| Linear magnetosonic wave | `LINEAR_MAGNETOSONIC` | Numerical fast-magnetosonic dispersion vs. the analytic prediction |
-| Field-loop advection | `FIELD_LOOP_DIVB` | div(B) = 0 preservation under the FDTD curl update while a magnetic field loop advects through the box |
-| Orszag-Tang vortex | `ORSZAG_TANG_2D` | Qualitative reproduction of the classic 2D MHD turbulence benchmark |
-| Whistler dispersion (coarse) | `WHISTLER_DISPERSION/COARSE` | Parallel whistler-branch ω(k) vs. the analytic formula at h = 2·d_i |
-| Whistler dispersion (fine) | `WHISTLER_DISPERSION/FINE` | Same comparison at h = d_i, to check resolution convergence against COARSE |
-| Hybrid resolution condition (valid) | `HYBRID_CONDITION_H_GT_CWPI/VALID` | Behavior when the hybrid-code condition h > c/ω_pi is satisfied |
-| Hybrid resolution condition (violated) | `HYBRID_CONDITION_H_GT_CWPI/VIOLATED` | Contrast case with h < c/ω_pi |
-| Inflow density conservation | `INFLOW_DENSITY_CONSERVATION` | Background density stays constant under continuous inflow/outflow particle injection |
-| Resonant ion-beam instability | `ION_BEAM_RESONANT` | Growth rate of the electromagnetic ion/ion resonant instability vs. its closed-form analytic estimate |
+| Linear magnetosonic wave | `LINEAR_MAGNETOSONIC` | Perpendicular fast wave: fitted ω within 0.5 % of the Standard scheme's discrete frequency ω_d (3.5 % below k·V_A at 16 cells per wavelength), so the scheme error cannot grow |
+| Linear magnetosonic wave, Pair2 | `LINEAR_MAGNETOSONIC_PAIR2` | The same wave with the Pair2 Ohm law: fitted ω within 0.5 % of the discrete frequency of Pair2 with its quadratic particle shape (2.4 % below k·V_A at 16 cells per wavelength) |
+| Field-loop advection | `FIELD_LOOP_DIVB` | div(B) = 0 preservation under the FDTD curl update while a magnetic field loop advects through the box: max \|div B\| ≤ 10⁻³ |
+| Orszag-Tang pattern | `ORSZAG_TANG_2D` | div(B) = 0 preservation for a small-amplitude Orszag-Tang-type field and flow (linear, not the nonlinear vortex): max \|div B\| ≤ 10⁻³ |
+| Whistler dispersion (coarse) | `WHISTLER_DISPERSION/COARSE` | Whistler and ion-cyclotron frequencies at k·d_i = 0.5 and h = 2·d_i within 0.1 % of the Standard scheme's discrete frequencies (the cold-plasma formula with k → (2/h)·sin(kh/2)), so the scheme error cannot grow |
+| Whistler dispersion (fine) | `WHISTLER_DISPERSION/FINE` | Same comparison at h = d_i, plus second-order convergence to the cold-plasma formula against COARSE |
+| Inflow density conservation | `INFLOW_DENSITY_CONSERVATION` | Background density stays constant under continuous inflow/outflow particle injection: density at the box centre within 2 % of the background |
 
-Each case is run and compared against its analytic reference manually (see the case's `main.lua` header for the derivation); there is no automated pass/fail gate or stored benchmark output in the repository yet.
+The `main.lua` header of each case gives its derivation and the measured
+numbers behind its criterion. No benchmark output is stored in the repository;
+the report is built from the runs of the current build.
 
 ## Example Cases
 

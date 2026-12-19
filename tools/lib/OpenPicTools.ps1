@@ -102,6 +102,8 @@ function Expand-OpenPicGridDumps {
         [Parameter(Mandatory = $true)][string]$RepoRoot
     )
 
+    # A run made without 7-Zip leaves its whole-grid dumps unpacked in place,
+    # where Measure-GridMetrics reads them; there is nothing to restore.
     $archives = @(Get-ChildItem -LiteralPath $RunDir -File |
         Where-Object { $_.Extension -in @(".7z", ".zip") })
     if ($archives.Count -eq 0) {
@@ -122,11 +124,20 @@ function Expand-OpenPicGridDumps {
         $sevenZip = $onPath.Source
     }
 
-    $archives |
-        ForEach-Object {
-            & $sevenZip e -y ("-o{0}" -f $RunDir) $_.FullName "all_xyz_grd_*.dat" | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                throw "Failed to extract whole-grid diagnostics from $($_.FullName)"
-            }
+    # Measure-GridMetrics reads only the whole-grid dump of the latest step,
+    # so restore that one: the archives are named <step>.7z, newest first.
+    # Restoring every dump wrote ~240 MB into a magnetosonic run directory for
+    # nothing. An archive without a whole-grid dump is skipped for the next.
+    $ordered = @($archives | Sort-Object -Descending `
+        @{ Expression = { if ($_.BaseName -match '^\d+$') { [int]$_.BaseName } else { -1 } } },
+        LastWriteTime)
+    foreach ($archive in $ordered) {
+        & $sevenZip e -y ("-o{0}" -f $RunDir) $archive.FullName "all_xyz_grd_*.dat" | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to extract whole-grid diagnostics from $($archive.FullName)"
         }
+        if (@(Get-ChildItem -LiteralPath $RunDir -File -Filter "all_xyz_grd_*.dat").Count -gt 0) {
+            return
+        }
+    }
 }

@@ -108,27 +108,8 @@ function P.on_step(t, st)
         })
 
         -- Pack all .dat files into one archive and remove the originals
-        -- to avoid filling the disk with thousands of files. LZMA2 rather than
-        -- a zip's deflate, for the reason groups/diag.lua gives at its own
-        -- archiving step: on this %e text it halves the archive for a fraction
-        -- of a second more per save.
-        local archive_name = string.format("%d.7z", t)
-        local archive = string.format("7z a -t7z -mx3 -mmt16 %s *.dat", archive_name)
-        local ok, _, exit_code = os.execute(archive)
-        local archive_command_succeeded =
-            (ok == true and (exit_code == nil or exit_code == 0)) or ok == 0
-
-        -- Lua 5.1 on Windows may return a non-zero numeric exit code from
-        -- os.execute(); every number is truthy in Lua, so testing the return
-        -- value alone can delete the diagnostics after a failed 7z call.
-        -- Remove the raw files only after the archive is verifiably present.
-        local probe = archive_command_succeeded and io.open(archive_name, "rb") or nil
-        if probe ~= nil then
-            probe:close()
-            os.execute(utils.RM .. " *.dat")
-        else
-            print("WARNING: diagnostics archive was not created; keeping *.dat files")
-        end
+        -- to avoid filling the disk with thousands of files.
+        utils.pack_dat_files(string.format("%d.7z", t))
         -- The bar note goes away together with the work it announced.
         if opic_progress_note then opic_progress_note("") end
     end

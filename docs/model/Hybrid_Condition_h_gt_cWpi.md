@@ -3,8 +3,8 @@
 This note explains how the grid step `h` of OpenPIC's explicit
 massless-electron hybrid scheme relates to the ion inertial length
 `d_i = c / omega_pi`. It derives the parallel whistler dispersion relation
-that the verification cases in `sim/tasks/04_VERIFICATION` compare against:
-`WHISTLER_DISPERSION`, `ION_BEAM_RESONANT` and `HYBRID_CONDITION_H_GT_CWPI`.
+that the verification cases `sim/tasks/04_VERIFICATION/WHISTLER_DISPERSION`
+compare against.
 
 ## Ion Inertial Length
 
@@ -133,11 +133,15 @@ that the front propagates isotropically on a Cartesian grid.
 
 ## Verification Cases
 
-- `sim/tasks/04_VERIFICATION/HYBRID_CONDITION_H_GT_CWPI` runs the same
-  Alfvenic perturbation with `h / d_i = 1.389` and `h / d_i = 0.439`.
 - `sim/tasks/04_VERIFICATION/WHISTLER_DISPERSION/COARSE` (`h = 2 d_i`) and
-  `.../FINE` (`h = d_i`) seed a single circularly polarized whistler with
-  `k d_i = 0.5`. They compare its rotation frequency with the formula above.
+  `.../FINE` (`h = d_i`) seed a circularly polarized `B` perturbation with
+  `k d_i = 0.5`. The seed is not an eigenmode and excites both branches:
+  the whistler (`0.6404 Omega_ci`) and the ion-cyclotron wave
+  (`0.3904 Omega_ci`). `tools/make_verification_report.py` fits the two
+  frequencies and compares them with the scheme's discrete relation, the
+  formula above with `k` replaced by `(2/h) sin(kh/2)`: both must lie within
+  0.1 %. Against the formula itself the error falls from about 5 % at
+  `h = 2 d_i` to about 1.3 % at `h = d_i`, second order in `h`.
   See `docs/literature/AHKASH_Comparison.md`, section 5.
 
 ## Sources

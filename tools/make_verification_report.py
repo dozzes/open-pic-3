@@ -7,9 +7,11 @@ them: a summary table plus every case page in a collapsible frame.
 
 Input is the run directories that tools/Run-VerificationBenchmarks.ps1
 leaves next to each case: <case dir parent>/VV_<name>_<stamp>.  Whole-grid
-dumps are taken from the step archives (<step>.7z) and extracted into a
-cache directory outside the run directories; plane dumps are read from
-diag/.  Reduced data are kept in the cache, so a second call is fast.
+dumps are taken from the step archives (<step>.7z), extracted into a cache
+directory outside the run directories, or read in place when the run had
+no 7-Zip and left them unpacked (all_xyz_grd_<step>.dat); plane dumps are
+read from diag/.  Reduced data are kept in the cache, so a second call is
+fast.
 
 Usage:
     python tools/make_verification_report.py <04_VERIFICATION dir>
@@ -47,8 +49,64 @@ MAX_FRAMES = 60
 # dispersion at k d_i = 0.5 (units Omega_ci, d_i, V_A):
 #   whistler: w^2 = k^2 (1 + w);  ion cyclotron: w^2 + k^2 w - k^2 = 0.
 WHISTLER_KD = 0.5
-W_WHISTLER = (WHISTLER_KD**2 + np.sqrt(WHISTLER_KD**4 + 4 * WHISTLER_KD**2)) / 2
-W_ION_CYCLOTRON = (-WHISTLER_KD**2 + np.sqrt(WHISTLER_KD**4 + 4 * WHISTLER_KD**2)) / 2
+
+
+def whistler_branches(kd):
+    """(whistler, ion cyclotron) frequencies / Omega_ci at k d_i = kd."""
+    s = np.sqrt(kd**4 + 4 * kd**2)
+    return (kd**2 + s) / 2, (-kd**2 + s) / 2
+
+
+W_WHISTLER, W_ION_CYCLOTRON = whistler_branches(WHISTLER_KD)
+
+# The Standard scheme's discrete relation for k along z and B0 along z is
+# the same with k replaced by the Yee symbol K = (2/h) sin(kh/2): Faraday
+# and Ampere are Yee differences along z; face_UE averages along x and y,
+# not z; UP.x, UP.y and E.x, E.y sit on faces at z = (k+1/2) h, where the
+# ions sit, so the CIC deposit and gather along z have weight one and the
+# Hall term cancels exactly in the ion push. Measured omega / omega_d - 1:
+# +0.0045 % (whistler), +0.0064 % (ion cyclotron) at both h = 2 d_i and
+# h = d_i, so the remainder is the time step's, not the grid's.
+# Criteria: both lines within 0.1 % of omega_d on both grids, which holds
+# the scheme's error at its present level (COARSE -5.06 % and -3.14 %,
+# FINE -1.28 % and -0.78 % from theory); and the error ratio COARSE/FINE
+# against theory gives a convergence order log2(ratio) between 1.5 and 2.5
+# on both lines.
+WHISTLER_TOL = 0.001
+WHISTLER_ORDER = (1.5, 2.5)
+WHISTLER_FITS = {}
+
+# Perpendicular fast wave in the cold hybrid model: omega = k V_A exactly.
+# LINEAR_MAGNETOSONIC: k = 2 pi / 16 cm, d_i = 0.7200848 cm (n0 = 1e15, mp),
+# so omega / Omega_ci = k d_i.
+#
+# The Standard scheme lowers this frequency, and the error is pinned, not
+# bounded loosely: the test compares omega with the scheme's own discrete
+# relation, for k along x and B0 along z,
+#   (omega_d / k V_A)^2 = sinc^2(kh/2) cos^4(kh/2) + sin^4(kh/2) / (k d_i)^2.
+# Its factors, read off the code: the Yee differences of Faraday and Ampere
+# give sinc^2(kh/2); four averages over half a cell along x give cos^4(kh/2):
+# the two in face_UE of the motional term (field_solver.cpp) and the CIC
+# deposit of UP.x onto the x face and gather of E.x from it, with the ions
+# at cell centres half a cell from that face. Smoothed in Ohm's law, the ion
+# velocity no longer cancels the ion's own v x B in the push; the residue
+# is the last term. At kh = 0.393, k d_i = 0.283 this is -3.48 %, and the
+# run measured -3.46 % (omega / omega_d - 1 = +0.02 %). The bound, 0.5 %,
+# sits above the fit residual of 0.42 % that the seven-digit dumps leave;
+# a change that moves omega further from omega_d fails the test.
+#
+# LINEAR_MAGNETOSONIC_PAIR2 runs the same wave with the Pair2 Ohm law, whose
+# particles run on CompatibleQuadratic (Parameters::resolve_particle_operator).
+# Its x-face weight along x is linear, as CIC's; the y face lies on the ion's
+# x, where the quadratic weights 3/4, 1/8, 1/8 give Q = (3 + cos kh) / 4
+# instead of CIC's 1, in the deposit of UP.y and the gather of E.y. Pair2's
+# Ohm law on the uniform background averages four faces as face_UE does. The
+# magnetic force does not pass the ions' y faces, so Q enters only the
+# residue: sin^4(kh/2) = (1 - cos^2(kh/2))^2 becomes (1 - Q cos^2(kh/2))^2,
+# and omega_d is 2.37 % below k V_A. Q is chosen by the scatter line of the
+# run's opic_config.txt, not by the case name.
+MAGNETOSONIC_KD = 2 * np.pi / 16 * 0.7200848
+MAGNETOSONIC_TOL = 0.005
 
 # Runner criteria (tools/Run-VerificationBenchmarks.ps1, Measure-GridMetrics.ps1).
 TOL_UNIFORM = 5e-2
@@ -68,12 +126,23 @@ class Run:
         self.cache.mkdir(parents=True, exist_ok=True)
         self.log = read_text(path / "openpic.log")
         self.err = read_text(path / "openpic.log.err")
-        self.config = parse_config(read_text(path / "opic_config.txt"))
+        self.config_text = read_text(path / "opic_config.txt")
+        self.config = parse_config(self.config_text)
         m = re.search(r"nodes=\((\d+),(\d+),(\d+)\) particles=(\d+) tau=([0-9.eE+-]+) steps=(\d+)", self.log)
-        self.nodes = tuple(int(m.group(i)) for i in (1, 2, 3)) if m else None
-        self.particles = int(m.group(4)) if m else None
-        self.tau = float(m.group(5)) if m else float(self.config.get("tau", "nan"))
-        self.steps = int(m.group(6)) if m else None
+        if m:
+            self.nodes = tuple(int(m.group(i)) for i in (1, 2, 3))
+            self.particles, self.tau, self.steps = int(m.group(4)), float(m.group(5)), int(m.group(6))
+        else:
+            # Run by hand there is no openpic.log: opic_config.txt holds the
+            # same numbers ("grid  129 x 12 x 12", "time steps  2250", ...).
+            grid = config_value(self.config_text, "grid")
+            nodes = re.fullmatch(r"(\d+) x (\d+) x (\d+)", grid or "")
+            self.nodes = tuple(int(g) for g in nodes.groups()) if nodes else None
+            particles = config_value(self.config_text, "total particles")
+            self.particles = int(particles) if particles and particles.isdigit() else None
+            self.tau = float(self.config.get("tau", "nan"))
+            steps = config_value(self.config_text, "time steps")
+            self.steps = int(steps) if steps and steps.isdigit() else None
         m = re.search(r"\*\*\* verification task: (.*?) \*\*\*", self.log)
         self.task = m.group(1) if m else ""
         m = re.search(r"SUCCESS\s+Simulation completed in ([0-9:]+)", self.log)
@@ -85,20 +154,39 @@ class Run:
         if not self.log and trace.rstrip().endswith("Finished!") and self.run_seconds is not None:
             self.success = f"{self.run_seconds} s (from opic_trace.log; no openpic.log)"
         self.b_scale = float(self.config.get("B_scale", "nan"))
+        # Omega_ci tau in full precision: energy.txt starts at step 1 with the
+        # time tau / T_scale (sim/lib/verification_diag.lua), T_scale = 1/Omega_ci
+        # of B_scale. opic_config.txt shows tau with two digits only, which
+        # shifts the time axis of a run made by hand (no openpic.log) by ~0.6 %.
+        self.wci_tau = None
+        rows = read_text(path / "energy.txt").splitlines()
+        if len(rows) > 1:
+            try:
+                self.wci_tau = float(rows[1].split()[0])
+            except ValueError:
+                pass
 
     # Time axis: Omega_ci t when there is a guide field, microseconds otherwise.
     def time_axis(self, steps, b_mean):
         b_gauss = b_mean * self.b_scale
+        if self.wci_tau is not None and np.isfinite(b_gauss) and b_gauss > 1e-9:
+            return np.asarray(steps) * self.wci_tau * b_mean, r"$\Omega_{ci} t$"
         if np.isfinite(b_gauss) and b_gauss > 1e-9:
             return np.asarray(steps) * self.tau * WCI_PER_GAUSS * b_gauss, r"$\Omega_{ci} t$"
         return np.asarray(steps) * self.tau * 1e6, "t, µs"
 
-    def archives(self):
-        items = []
+    def grid_dumps(self):
+        """Sorted (step, path) of the whole-grid dumps: <step>.7z, or the
+        unpacked all_xyz_grd_<step>.dat a run without 7-Zip leaves."""
+        items = {}
+        for p in self.path.glob("all_xyz_grd_*.dat"):
+            m = re.search(r"_grd_(\d+)\.dat$", p.name)
+            if m:
+                items[int(m.group(1))] = p
         for p in self.path.glob("*.7z"):
             if p.stem.isdigit():
-                items.append((int(p.stem), p))
-        return sorted(items)
+                items[int(p.stem)] = p
+        return sorted(items.items())
 
     def diag_series(self, prefix):
         """Sorted (step, path) of diag/<prefix>_grd_<step>.dat."""
@@ -110,26 +198,36 @@ class Run:
         return sorted(items)
 
     def diag_prefixes(self):
-        names = set()
+        """Plane names in diag/, the most recently written first: a case
+        re-run by hand in its own directory with a new box leaves the old
+        planes beside the new ones."""
+        newest = {}
         for p in (self.path / "diag").glob("*_grd_*.dat"):
-            names.add(re.sub(r"_grd_\d+\.dat$", "", p.name))
-        return sorted(names)
+            name = re.sub(r"_grd_\d+\.dat$", "", p.name)
+            newest[name] = max(newest.get(name, 0.0), p.stat().st_mtime)
+        return sorted(newest, key=lambda n: -newest[n])
 
     def whole_grid_reduced(self, reducer, key, every=1):
-        """Apply reducer(df) to the whole-grid dump of each archive (every n-th);
-        results cached in <cache>/<key>.npz as stacked arrays."""
+        """Apply reducer(df) to each whole-grid dump (every n-th); results
+        cached in <cache>/<key>.npz as stacked arrays."""
         cache_file = self.cache / (key + ".npz")
-        archives = self.archives()[::every]
+        dumps = self.grid_dumps()[::every]
         if cache_file.is_file():
             data = np.load(cache_file, allow_pickle=False)
-            if len(data["steps"]) == len(archives):
+            if len(data["steps"]) == len(dumps):
                 return {k: data[k] for k in data.files}
+        if any(p.suffix == ".7z" for _, p in dumps) and shutil.which("7z") is None:
+            sys.exit(f"7z not found on PATH; it is needed to unpack the dumps of {self.path}")
         steps, rows = [], []
         work = Path(tempfile.mkdtemp(dir=self.cache))
         try:
-            for step, archive in archives:
+            for step, dump in dumps:
+                if dump.suffix == ".dat":
+                    steps.append(step)
+                    rows.append(reducer(read_dump(dump)))
+                    continue
                 subprocess.run(
-                    ["7z", "e", "-y", "-o" + str(work), str(archive), "all_xyz_grd_*"],
+                    ["7z", "e", "-y", "-o" + str(work), str(dump), "all_xyz_grd_*"],
                     check=True, stdout=subprocess.DEVNULL)
                 files = list(work.glob("all_xyz_grd_*.dat"))
                 if not files:
@@ -153,6 +251,13 @@ def read_text(path):
         return path.read_text(errors="replace")
     except OSError:
         return ""
+
+
+def config_value(text, key):
+    """The value of a line `key  value` of opic_config.txt (the key may hold
+    spaces), or None if there is no such line."""
+    m = re.search(rf"^\s+{re.escape(key)}\s{{2,}}(\S.*?)\s*$", text, re.M)
+    return m.group(1) if m else None
 
 
 def parse_config(text):
@@ -457,84 +562,11 @@ def case_inflow(run):
     return verdict, body
 
 
-def mode_coefficient(a, b, m):
-    """Complex Fourier coefficient of (a + i b) for exp(i 2 pi m j / n) along
-    the line, m of either sign (the sign is the helicity); the last node
-    duplicates the first and is left out."""
-    z = (a + 1j * b)[:, :-1]
-    n = z.shape[1]
-    return z @ np.exp(-2j * np.pi * m * np.arange(n) / n) / n
-
-
-def mode_amplitude(coord, a, b, m):
-    return np.abs(mode_coefficient(a, b, m))
-
-
-def case_ion_beam(run):
-    plane = [p for p in run.diag_prefixes() if p.startswith("all_z")]
-    if plane:
-        # Wave along x; a z-plane holds the x axis. Mean over y.
-        series = run.diag_series(plane[0])
-        steps, by, bz = [], [], []
-        for s, p in series:
-            df = read_dump(p)
-            g = df.groupby("X")
-            steps.append(s)
-            by.append(g["By"].mean().to_numpy())
-            bz.append(g["Bz"].mean().to_numpy())
-            coord = np.asarray(sorted(df["X"].unique()), dtype=float)
-        d = {"steps": np.asarray(steps), "By": np.stack(by), "Bz": np.stack(bz), "B_mean": [1.0]}
-    else:
-        d = run.whole_grid_reduced(line_profile("X", ["By", "Bz"]), "profile_X")
-        coord = d["coord"][0]
-    t, tl = run.time_axis(d["steps"], float(d["B_mean"][0]))
-    parts = [fig_html(space_time(coord, t, d["By"], "node X", tl, "By"))]
-    parts.append(line_animation(coord, t, [d["By"], d["Bz"]], ["By", "Bz"], "node X", tl, "B⊥"))
-    fig, axes = plt.subplots(1, 2, figsize=(11, 3.6), sharey=True)
-    for ax, sign in zip(axes, (-1, 1)):
-        for m in range(1, 7):
-            ax.semilogy(t, np.maximum(mode_amplitude(coord, d["By"], d["Bz"], sign * m), 1e-30), label=f"m = {m}")
-        ax.set_xlabel(tl)
-        ax.set_title(f"By + iBz ∝ exp({'−' if sign < 0 else '+'}i 2π m x / L)")
-        ax.grid(alpha=0.3)
-    axes[0].set_ylabel("|Fourier amplitude|")
-    axes[1].legend(ncol=2)
-    parts.append(fig_html(fig, "Modes along x (m = wavelengths per box), both helicities"))
-    if run.name == "ion-beam-unstable":
-        # Theory (docs/paper/ion_beam_dispersion.txt): m = 4 of the box is the
-        # fastest root, gamma 0.2981, omega_r +0.4032.  The growing helicity is
-        # By + iBz ~ exp(-i k x) (m = -4); the seed's other half does not grow
-        # at this rate.  Growth window: from twice the seed level to a tenth
-        # of the final amplitude, before saturation.
-        c4 = mode_coefficient(d["By"], d["Bz"], -4)
-        a4 = np.abs(c4)
-        sel = (a4 > 2 * a4[0]) & (a4 < a4[-1] / 10) & (t > 0)
-        if sel.sum() >= 3:
-            gamma = float(np.polyfit(t[sel], np.log(a4[sel]), 1)[0])
-            omega = float(np.polyfit(t[sel], np.unwrap(np.angle(c4[sel])), 1)[0])
-            ok = abs(gamma / 0.2981 - 1) <= 0.15
-            verdict = Verdict("pass" if ok else "fail",
-                              f"measured: γ = {gamma:.4f} Ω_ci ({gamma / 0.2981 - 1:+.1%} vs theory 0.2981, tolerance 15 %), "
-                              f"ω_r = {abs(omega):.4f} Ω_ci (theory 0.4032); mode m = 4, fit window Ω_ci t = {t[sel][0]:.3g}…{t[sel][-1]:.3g}")
-            fig, ax = plt.subplots(figsize=(7, 3.4))
-            ax.semilogy(t, a4, label="|m = 4|, simulation")
-            t0 = t[sel][0]
-            ax.semilogy(t, a4[sel][0] * np.exp(0.2981 * (t - t0)), "k--", label="theory γ = 0.2981")
-            ax.semilogy(t, a4[sel][0] * np.exp(gamma * (t - t0)), "r:", label=f"fit γ = {gamma:.3f}")
-            ax.axvspan(t[sel][0], t[sel][-1], color="g", alpha=0.1, label="fit window")
-            ax.set_ylim(a4.min() / 2, a4.max() * 3)
-            ax.set_xlabel(tl)
-            ax.legend()
-            ax.grid(alpha=0.3)
-            parts.insert(0, fig_html(fig, "Growth of the fastest mode against linear theory"))
-        else:
-            verdict = Verdict("fail", "no exponential growth window found for mode m = 4")
-    else:
-        a = [mode_amplitude(coord, d["By"], d["Bz"], m) for m in range(1, 7)]
-        ratio = max(x[-1] / x[0] for x in a if x[0] > 0)
-        verdict = Verdict("smoke", f"no growth expected: V_b = 2 V_A, f_b = 0.1 is linearly stable "
-                                   f"(docs/paper/ion_beam_dispersion.txt); largest mode amplitude ratio end/start {ratio:.3g}")
-    return verdict, "".join(parts)
+def grid_step_in_di(run, prefix):
+    """h / d_i of the run. The c_Wpi column of a dump holds the local d_i / h,
+    so the first dump of a plane with the background density gives it."""
+    _, path = run.diag_series(prefix)[0]
+    return 1.0 / float(np.median(read_dump(path)["c_Wpi"]))
 
 
 def case_whistler(run):
@@ -601,13 +633,33 @@ def case_whistler(run):
     ax2.legend(fontsize=8)
     ax2.grid(alpha=0.3)
     rows = [["line 1", f"{w1:+.4f}", f"{a1:.3e}"], ["line 2", f"{w2:+.4f}", f"{a2:.3e}"]]
-    text = (f"measured by a two-line fit: ω₁ = {w1:+.4f}, ω₂ = {w2:+.4f} Ω_ci, amplitudes {a1:.2e} / {a2:.2e}, "
-            f"fit residual {rel:.2%}; cold Hall-MHD theory at k d_i = 0.5: whistler {W_WHISTLER:.4f}, "
-            f"ion cyclotron {W_ION_CYCLOTRON:.4f}")
-    verdict = Verdict("smoke", text)
+    # The two branches rotate in opposite senses; |omega| tells them apart.
+    w_hi, w_lo = sorted((abs(w1), abs(w2)), reverse=True)
+    err = (w_hi / W_WHISTLER - 1, w_lo / W_ION_CYCLOTRON - 1)
+    WHISTLER_FITS[run.name] = err
+    kh = WHISTLER_KD * grid_step_in_di(run, prefix)
+    wd_hi, wd_lo = whistler_branches(WHISTLER_KD * np.sin(kh / 2) / (kh / 2))
+    err_d = (w_hi / wd_hi - 1, w_lo / wd_lo - 1)
+    ok = all(abs(e) <= WHISTLER_TOL for e in err_d)
+    text = (f"two-line fit (kh = {kh:.4f}): whistler {w_hi:.4f}, discrete {wd_hi:.4f} ({err_d[0]:+.3%}), "
+            f"theory {W_WHISTLER:.4f} ({err[0]:+.2%}); ion cyclotron {w_lo:.4f}, discrete {wd_lo:.4f} "
+            f"({err_d[1]:+.3%}), theory {W_ION_CYCLOTRON:.4f} ({err[1]:+.2%}); fit residual {rel:.2%}; "
+            f"bound ±{WHISTLER_TOL:.1%} from discrete on both lines")
+    coarse = WHISTLER_FITS.get("whistler-dispersion-coarse")
+    if run.name == "whistler-dispersion-fine":
+        if coarse is None:
+            ok = False
+            text += "; convergence order not measured: no COARSE run in this report"
+        else:
+            order = [np.log2(abs(c) / abs(f)) if f != 0 else np.inf for c, f in zip(coarse, err)]
+            in_range = all(WHISTLER_ORDER[0] <= o <= WHISTLER_ORDER[1] for o in order)
+            ok = ok and in_range
+            text += (f"; convergence order against COARSE: whistler {order[0]:.2f}, ion cyclotron {order[1]:.2f} "
+                     f"(bound {WHISTLER_ORDER[0]}–{WHISTLER_ORDER[1]})")
+    verdict = Verdict("pass" if ok else "fail", text)
     # Spatial picture: the wave runs along z, so take B_perp(z) (mean over
-    # x, y) from every n-th whole grid in the archives.
-    every = max(1, len(run.archives()) // MAX_FRAMES)
+    # x, y) from every n-th whole-grid dump.
+    every = max(1, len(run.grid_dumps()) // MAX_FRAMES)
     d = run.whole_grid_reduced(line_profile("Z", ["Bx", "By"]), f"profile_Z_every{every}", every=every)
     tz, _ = run.time_axis(d["steps"], float(d["B_mean"][0]))
     coord = d["coord"][0]
@@ -619,19 +671,98 @@ def case_whistler(run):
     return verdict, body
 
 
+def config_word(run, key):
+    """The text value of a line `key  value` in the run's opic_config.txt."""
+    value = config_value(run.config_text, key)
+    if value is None:
+        raise RuntimeError(f"opic_config.txt has no '{key}' line")
+    return value.split()[0]
+
+
+def magnetosonic_y_face_factor(run, kh):
+    """Q, the deposit-gather factor of the ions' y faces (see MAGNETOSONIC_TOL).
+    The relation is derived for Standard and for Pair order 2 only."""
+    law = config_word(run, "Ohm law")
+    # Builds with a single interpolation order do not write this line; their
+    # order is 2.
+    order = (config_value(run.config_text, "Ohm exp. interp order") or "2").split()[0]
+    scatter = config_word(run, "scatter")
+    if law not in ("Standard", "Pair") or order != "2":
+        raise RuntimeError(f"no discrete relation derived for Ohm law {law}, order {order}")
+    if scatter == "Standard":
+        return 1.0, scatter
+    if scatter == "CompatibleQuadratic":
+        return (3 + np.cos(kh)) / 4, scatter
+    raise RuntimeError(f"no discrete relation derived for scatter {scatter}")
+
+
+def magnetosonic_discrete(kd, kh, q=1.0):
+    """omega_d / Omega_ci; q = 1 for CIC (see MAGNETOSONIC_TOL)."""
+    a = kh / 2
+    return kd * np.sqrt((np.sin(a) / a) ** 2 * np.cos(a) ** 4 + (1 - q * np.cos(a) ** 2) ** 2 / kd**2)
+
+
+def case_magnetosonic(run):
+    """Bz at the centre cell of the mid x-plane against time; fit
+    A sin(w t) + B cos(w t) + C and compare w with the discrete omega_d."""
+    prefix = [p for p in run.diag_prefixes() if p.startswith("all_x")][0]
+    cache_file = run.cache / "centre_series.npz"
+    series = run.diag_series(prefix)
+    if cache_file.is_file() and len(np.load(cache_file)["steps"]) == len(series):
+        c = np.load(cache_file)
+        steps, bz = c["steps"], c["bz"]
+    else:
+        steps = np.asarray([s for s, _ in series])
+        bz = []
+        for _, p in series:
+            _, _, plane = to_plane(read_dump(p), "Bz", "Y", "Z")
+            bz.append(plane[plane.shape[0] // 2, plane.shape[1] // 2])
+        bz = np.asarray(bz)
+        np.savez(cache_file, steps=steps, bz=bz)
+    t, tl = run.time_axis(steps, float(np.mean(bz)))
+    from scipy.optimize import least_squares
+
+    def resid(p):
+        w, a, b, c0 = p
+        return a * np.sin(w * t) + b * np.cos(w * t) + c0 - bz
+
+    span = np.max(bz) - np.min(bz)
+    best = min((least_squares(resid, [MAGNETOSONIC_KD * f, span / 2, 0, np.mean(bz)]) for f in (0.8, 1.0, 1.2)),
+               key=lambda r: r.cost)
+    w, a, b, c0 = best.x
+    w = abs(w)
+    kh = MAGNETOSONIC_KD * grid_step_in_di(run, prefix)
+    q, scatter = magnetosonic_y_face_factor(run, kh)
+    w_d = magnetosonic_discrete(MAGNETOSONIC_KD, kh, q)
+    err_d = w / w_d - 1
+    err = w / MAGNETOSONIC_KD - 1
+    rel = np.sqrt(2 * best.cost) / np.linalg.norm(bz - c0)
+    ok = abs(err_d) <= MAGNETOSONIC_TOL
+    text = (f"fit of Bz(t) at the box centre: ω = {w:.4f} Ω_ci; discrete ω_d = {w_d:.4f} Ω_ci "
+            f"(kh = {kh:.4f}, k d_i = {MAGNETOSONIC_KD:.4f}, scatter {scatter}, Q = {q:.4f}): "
+            f"{err_d:+.2%}, bound ±{MAGNETOSONIC_TOL:.1%}; "
+            f"theory k V_A = {MAGNETOSONIC_KD:.4f} Ω_ci: ω {err:+.2%}, ω_d {w_d / MAGNETOSONIC_KD - 1:+.2%}; "
+            f"fit residual {rel:.2%}")
+    fig, ax = plt.subplots(figsize=(7, 3.4))
+    ax.plot(t, bz - c0, "o", ms=3, label="Bz − C, centre cell of the mid x-plane")
+    tt = np.linspace(t[0], t[-1], 400)
+    ax.plot(tt, a * np.sin(w * tt) + b * np.cos(w * tt), "k-", lw=1, label=f"fit, ω = {w:.4f}")
+    ax.set_xlabel(tl)
+    ax.legend(fontsize=8)
+    ax.grid(alpha=0.3)
+    _, profiles = case_wave_profile(run, "X", ["Bz", "NP"], "Bz − 1, NP − 1")
+    return Verdict("pass" if ok else "fail", text), fig_html(fig) + profiles
+
+
 HANDLERS = {
     "uniform-equilibrium": case_uniform,
     "uniform-equilibrium-ngp": case_uniform,
     "uniform-equilibrium-tsc": case_uniform,
-    "linear-alfven": lambda r: case_wave_profile(r, "Z", ["Bx"], "Bx(z)"),
-    "hybrid-condition-valid": lambda r: case_wave_profile(r, "Z", ["Bx"], "Bx(z)"),
-    "hybrid-condition-violated": lambda r: case_wave_profile(r, "Z", ["Bx"], "Bx(z)"),
-    "linear-magnetosonic": lambda r: case_wave_profile(r, "X", ["Bz", "NP"], "Bz − 1, NP − 1"),
+    "linear-magnetosonic": case_magnetosonic,
+    "linear-magnetosonic-pair2": case_magnetosonic,
     "field-loop-divb": case_divb,
     "orszag-tang-2d": case_divb,
     "inflow-density-conservation": case_inflow,
-    "ion-beam-resonant": case_ion_beam,
-    "ion-beam-unstable": case_ion_beam,
     "whistler-dispersion-coarse": case_whistler,
     "whistler-dispersion-fine": case_whistler,
 }
@@ -654,29 +785,45 @@ _UNIFORM = ("Uniform plasma at rest in a uniform magnetic field, 17<sup>3</sup> 
             "This is an exact equilibrium, and the scheme must keep it. "
             "<b>Criterion</b> (runner, last whole-grid dump): |NP_mean &minus; 1|, rms NP error, rms ion velocity, "
             "rms E and max |div B| all &le; 5e-2 in normalized units.")
-_HYBRID = ("Alfv&eacute;n-type seed on B0 = 100 G along z: &delta;B<sub>x</sub> = 10<sup>-6</sup> B0 sin(kz), one "
-           "wavelength in a 33-node box, h = 1 cm, 40 steps. {which} "
-           "This is a smoke pair: compare it with the other page of the pair "
-           "(HYBRID_CONDITION_H_GT_CWPI/README.md explains the condition).")
 _WHISTLER = ("Circularly polarized seed &delta;B<sub>x</sub> + i&delta;B<sub>y</sub> = 10<sup>-6</sup> B0 e<sup>ikz</sup> "
-             "on B0 = 100 G along z, with k d_i = 0.5 and 7 wavelengths along z; {grid}; 1500 steps = 30/&Omega;<sub>ci</sub>. "
+             "on B0 = 100 G along z, with k d_i = 0.5 and 7 wavelengths along z; {grid}; 500 steps = 10/&Omega;<sub>ci</sub>. "
              "The seed excites both cold Hall-MHD branches with this k: the whistler, &omega; = 0.6404 &Omega;<sub>ci</sub>, "
              "and the ion-cyclotron wave, &omega; = 0.3904 &Omega;<sub>ci</sub>. The page fits two lines to the "
-             "plane-mean B<sub>&perp;</sub>(t) and compares them with theory. The runner itself checks only that the run finishes.")
+             "plane-mean B<sub>&perp;</sub>(t) and compares them with theory. The Standard scheme's discrete "
+             "relation along B0 is the same with k replaced by the Yee symbol K = (2/h) sin(kh/2): the face "
+             "averages of Ohm's law run across the wave, and the ions sit on the planes of the transverse "
+             "faces, so the CIC deposit and gather do not smooth along z. kh is k d_i times h/d_i of the run. "
+             "The transverse walls leave the interior field of this wave untouched, so 12 nodes across are "
+             "enough. {criterion}")
 DESCRIPTIONS = {
     "uniform-equilibrium": _UNIFORM.format(shape=", default particle shape"),
     "uniform-equilibrium-ngp": _UNIFORM.format(shape=", NGP particle shape (push, NGP deposition, field solve)"),
     "uniform-equilibrium-tsc": _UNIFORM.format(shape=", TSC particle shape (push, TSC deposition, field solve)"),
-    "linear-alfven": ("Small-amplitude shear Alfv&eacute;n wave on B0 = 100 G along z, n0 = 10<sup>15</sup>: "
-                      "&delta;B<sub>x</sub> = 10<sup>-6</sup> B0 sin(kz) and &delta;v<sub>x</sub> = 10<sup>-6</sup> V_A sin(kz), one "
-                      "wavelength in a 33-node box, h = 1 cm (1.39 d_i), 8 steps. "
-                      "This is a smoke test: the runner checks only that the run finishes. The page shows "
-                      "whether the seeded profile is kept."),
-    "linear-magnetosonic": ("Small-amplitude compressive (fast magnetosonic) wave across B0 = 100 G along z: NP and "
-                            "B<sub>z</sub> are perturbed in phase, &prop; 1 + 10<sup>-6</sup> sin(kx), and "
-                            "&delta;v<sub>x</sub> &prop; sin(kx), "
-                            "one wavelength in a 33-node box, 8 steps. "
-                            "This is a smoke test: the runner checks only that the run finishes."),
+    "linear-magnetosonic": ("Perpendicular fast magnetosonic wave: B0 = 100 G along z, n0 = 10<sup>15</sup>, "
+                            "NP and B<sub>z</sub> perturbed in phase, &prop; 1 + 10<sup>-3</sup> sin(kx), with "
+                            "&delta;v<sub>x</sub> = 10<sup>-3</sup> V_A sin(kx), a wave travelling along +x. "
+                            "129&times;12&times;12 nodes, h = 1 cm, 8 wavelengths of 16 cm (k d_i = 0.283); "
+                            "2250 steps = 45/&Omega;<sub>ci</sub>, two periods. With cold massless electrons the hybrid model gives "
+                            "&omega; = k V_A exactly. The Standard scheme lowers it to &omega;<sub>d</sub> = k V_A "
+                            "[sinc<sup>2</sup>(kh/2) cos<sup>4</sup>(kh/2) + sin<sup>4</sup>(kh/2)/(k d_i)<sup>2</sup>]<sup>1/2</sup>, "
+                            "&minus;3.48 % here: Yee differences give the sinc; the two face averages of the electron "
+                            "velocity in the motional term and the CIC deposit and gather of the ion velocity, half a "
+                            "cell along x, each give cos(kh/2); the last term is the ion's own v&times;B that the "
+                            "smoothed ion velocity in Ohm's law no longer cancels. kh is k d_i times h/d_i of the run. "
+                            "<b>Criterion</b>: the frequency fitted to B<sub>z</sub>(t) at the box centre is within "
+                            "0.5 % of &omega;<sub>d</sub>, so the scheme's error is held at its present level."),
+    "linear-magnetosonic-pair2": ("The wave of linear-magnetosonic, run with the Pair2 Ohm law (order 2), whose particles "
+                                  "use the CompatibleQuadratic shape: linear along the axis of a face component, "
+                                  "quadratic along the two others. On the uniform background Pair2 averages four faces "
+                                  "as Standard does, and the x-face weight along x is linear as in CIC. The y face lies "
+                                  "on the ion's x, where the quadratic weights give Q = (3 + cos kh)/4 instead of 1; "
+                                  "the magnetic force does not pass those faces, so Q enters only the last term: "
+                                  "&omega;<sub>d</sub> = k V_A [sinc<sup>2</sup>(kh/2) cos<sup>4</sup>(kh/2) + "
+                                  "(1 &minus; Q cos<sup>2</sup>(kh/2))<sup>2</sup>/(k d_i)<sup>2</sup>]<sup>1/2</sup>, "
+                                  "&minus;2.37 % here (Standard: &minus;3.48 %). Q is taken from the scatter the run "
+                                  "logged. Resistivity is zero: it would damp the wave. <b>Criterion</b>: the frequency "
+                                  "fitted to B<sub>z</sub>(t) at the box centre is within 0.5 % of &omega;<sub>d</sub>, "
+                                  "so the scheme's error is held at its present level."),
     "field-loop-divb": ("Weak azimuthal field loop, radius 0.22 L in the x&ndash;y plane, added to B0 = 100 G along z "
                         "and carried by a uniform flow (v<sub>x</sub>, v<sub>y</sub>) = (10<sup>3</sup>, 5&middot;10<sup>2</sup>) cm/s; "
                         "33<sup>3</sup> nodes, 8 steps. The field update must keep div B = 0. "
@@ -694,24 +841,16 @@ DESCRIPTIONS = {
                                     "background after 3 warm-up records. With one macroparticle per cell on a regular "
                                     "lattice, linear (CIC) weighting gives exactly NP = 1, so the check finds gaps "
                                     "and seams of the injection, not noise."),
-    "ion-beam-resonant": ("Cold proton beam, V_b = 2 V_A with beam fraction f_b = 0.1, through a cold core along B0 "
-                          "(along x). Circularly polarized seed of 10<sup>-7</sup> B0; 25 nodes (4 wavelengths, 6 cells "
-                          "each); 47000 steps. By the corrected linear theory "
-                          "(docs/paper/ion_beam_instability_derivation.tex) these parameters are stable, so "
-                          "no growth is expected and the case tests stability only."),
-    "ion-beam-unstable": ("Cold proton beam, V_b = 10 V_A with beam fraction f_b = 0.05, through a cold core at rest; "
-                          "B0 along x. Box of 189&times;12&times;12 nodes, h &asymp; 1.0 d_i, holding 4 wavelengths of the "
-                          "fastest mode (|k| d_i = 0.134); seed 10<sup>-5</sup> B0; 2&times;2&times;2 particles per cell; "
-                          "6000 steps = 30/&Omega;<sub>ci</sub>. Linear theory (docs/paper/ion_beam_dispersion.py, "
-                          "branch feature/ion-beam-unstable) gives growth rate &gamma; = 0.2981 &Omega;<sub>ci</sub> and "
-                          "&omega;<sub>r</sub> = 0.4032 &Omega;<sub>ci</sub> for box mode m = 4. "
-                          "<b>Criterion</b>: the measured &gamma; of mode m = 4 is within 15 % of theory."),
-    "hybrid-condition-valid": _HYBRID.format(which="n0 = 10<sup>15</sup> gives h/(c/&omega;<sub>pi</sub>) = 1.39, "
-                                                   "so the hybrid condition h &gt; c/&omega;<sub>pi</sub> holds."),
-    "hybrid-condition-violated": _HYBRID.format(which="n0 = 10<sup>14</sup> gives h/(c/&omega;<sub>pi</sub>) = 0.44, "
-                                                      "so the hybrid condition h &gt; c/&omega;<sub>pi</sub> is violated."),
-    "whistler-dispersion-coarse": _WHISTLER.format(grid="h = 2 d_i, 45<sup>3</sup> nodes"),
-    "whistler-dispersion-fine": _WHISTLER.format(grid="h = 1 d_i, 89<sup>3</sup> nodes"),
+    "whistler-dispersion-coarse": _WHISTLER.format(
+        grid="h = 2 d_i, 12&times;12&times;45 nodes",
+        criterion="<b>Criterion</b>: both fitted frequencies within 0.1 % of the discrete ones "
+                  "(&minus;5.06 % and &minus;3.14 % from theory), so the scheme's error is held at its present level."),
+    "whistler-dispersion-fine": _WHISTLER.format(
+        grid="h = 1 d_i, 12&times;12&times;89 nodes",
+        criterion="<b>Criterion</b>: both fitted frequencies within 0.1 % of the discrete ones "
+                  "(&minus;1.28 % and &minus;0.78 % from theory), so the scheme's error is held at its present "
+                  "level; and the convergence order log<sub>2</sub>(error<sub>COARSE</sub>/error<sub>FINE</sub>) "
+                  "against theory between 1.5 and 2.5 on both lines."),
 }
 
 
@@ -775,18 +914,17 @@ def main():
     ap.add_argument("--cache", type=Path)
     ap.add_argument("--case", action="append", help="only these case names (repeatable)")
     ap.add_argument("--extra", action="append", default=[], metavar="NAME=DIR",
-                    help="also a run made by hand in DIR (e.g. ion-beam-unstable=<case dir>); repeatable")
+                    help="also a run made by hand in DIR (e.g. linear-magnetosonic=<case dir>); repeatable")
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    if shutil.which("7z") is None:
-        sys.exit("7z not found on PATH")
     # A run directory holds its main.lua; this skips the report and its cache.
     dirs = [p for p in args.root.rglob("VV_*_*")
             if re.match(r"VV_.+_\d{8}_\d{6}$", p.name) and (p / "main.lua").is_file()]
     stamps = sorted({p.name[-15:] for p in dirs})
-    if not stamps:
+    if not stamps and not args.extra:
         sys.exit(f"no VV_<case>_<stamp> run directories under {args.root}")
-    stamp = args.stamp or stamps[-1]
+    # Runs made by hand only (--extra): the report is labelled "manual".
+    stamp = args.stamp or (stamps[-1] if stamps else "manual")
     out = args.out or args.root / f"VV_report_{stamp}"
     cache = args.cache or out / "cache"
     out.mkdir(parents=True, exist_ok=True)
@@ -810,6 +948,10 @@ def main():
         verdicts.append(v)
     build_index(runs, verdicts, stamp, out)
     print(f"index: {out / 'index.html'}")
+    # Non-zero when a case failed or could not be measured: the runner
+    # takes its verdict on a case from this exit code.
+    if any(v.kind in ("fail", "error") for v in verdicts):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -71,8 +71,8 @@ those fixes live upstream too.
 | `CMakeLists.txt` | generated from upstream: the research options (`OPENPIC_BUILD_PAIR2_*`, `OPENPIC_BUILD_MODEL_AUDIT_PROBE`, `OPENPIC_BUILD_Q4_OHM_REPLAY`) and their test targets removed; MPI `OUTPUT_NAME "${PROJECT_NAME}_mpi"`; English comments |
 | `3rdparty/lua-5.4.8/CMakeLists.txt`, `3rdparty/sol2-3.3.0/include/sol/optional_implementation.hpp` | GCC 15 fixes with no upstream counterpart — never overwrite |
 | `tools/Run-MpiTaskGridChecks.ps1` | upstream script with the executable `build-mpi\bin\Release\open-pic_mpi.exe`; caps each copy through `state.max_time_steps` |
-| `tools/Run-VerificationBenchmarks.ps1` | case manifest lists the 13 `04_VERIFICATION` cases this repository ships and copies each verbatim (no shortening); unpacks archived grid dumps through `Expand-OpenPicGridDumps` |
-| `tools/lib/OpenPicTools.ps1` | upstream copy |
+| `tools/Run-VerificationBenchmarks.ps1` | case manifest lists the 10 `04_VERIFICATION` cases this repository ships and copies each verbatim (no shortening); unpacks archived grid dumps through `Expand-OpenPicGridDumps`; checks the inflow case through `tools/verify_inflow_density.py` and the magnetosonic and whistler cases through `tools/make_verification_report.py` run on one case; prints the expected and remaining time |
+| `tools/lib/OpenPicTools.ps1` | upstream copy, except that `Expand-OpenPicGridDumps` restores only the whole-grid dump of the latest step, the one `Measure-GridMetrics.ps1` reads |
 | `sim/lib/README.md`, `sim/lib/groups/README.md` | upstream text without references to case families, notes and measurement scripts that exist only in the development repository |
 | `sim/tasks/MPI_Tests/` | five cases with no upstream directory counterpart; each is an upstream case shortened for serial-vs-MPI grid checks |
 | `README.md`, `docs/`, `CONTRIBUTING.md`, `CITATION.cff` | release documentation |

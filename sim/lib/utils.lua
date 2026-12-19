@@ -67,4 +67,48 @@ function M.copy_into(dir, patterns)
     return collect_into(dir, patterns, M.CP)
 end
 
+-- 4. Pack a save step's dumps
+--
+-- Lua 5.1 on Windows may return a non-zero numeric exit code from
+-- os.execute(); every number is truthy in Lua, so testing the return value
+-- alone would take a failed command for a successful one.
+local function command_succeeded(ok, _, exit_code)
+    return (ok == true and (exit_code == nil or exit_code == 0)) or ok == 0
+end
+
+-- 7-Zip is optional. Without it the dumps stay unpacked: every file name
+-- carries its step, so nothing is overwritten, and the readers in tools/
+-- take unpacked dumps as well. Asked once per run, and said once, so a run
+-- without 7-Zip does not repeat the shell's "not recognized" at every save.
+local archiver_present = nil
+local function archiver_available()
+    if archiver_present == nil then
+        archiver_present = command_succeeded(os.execute("7z i" .. M.DEVNULL))
+        if not archiver_present then
+            print("NOTE: 7z not found on PATH; diagnostic dumps are kept unpacked")
+        end
+    end
+    return archiver_present
+end
+
+-- Packs every *.dat of the current directory into archive_name and removes
+-- the originals once the archive is there. LZMA2 at -mx3: groups/diag.lua
+-- gives the measurements behind that choice. -bso0 -bsp0 silence 7-Zip's
+-- banner, file list and progress meter, which would otherwise write over the
+-- progress bar; its errors are left on stderr, because when packing fails
+-- the reason is worth more than a clean bar.
+function M.pack_dat_files(archive_name)
+    if not archiver_available() then return false end
+    local packed = command_succeeded(os.execute(string.format(
+        "7z a -t7z -mx3 -mmt16 -bso0 -bsp0 %s *.dat", archive_name)))
+    local probe = packed and io.open(archive_name, "rb") or nil
+    if probe == nil then
+        print("WARNING: diagnostics archive was not created; keeping *.dat files")
+        return false
+    end
+    probe:close()
+    os.execute(M.RM .. " *.dat")
+    return true
+end
+
 return M
