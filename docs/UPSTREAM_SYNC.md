@@ -12,7 +12,8 @@ AdjointA2 removal exists only here. The verification suite itself came from
 upstream `main` on 2026-12-19; the report changes of `31fc72d` followed in
 `7ac8f6e5`, its runner changes in `d6c764b4` and `7f10f72f`, the non-finite
 check of `Measure-GridMetrics.ps1` in `2a48c8af`, the copying of only the
-files git keeps in a case directory in `06df52fb`. The `numpy` reading of the
+files git keeps in a case directory in `06df52fb`, the index of every case of
+the set in `6a9b4937`. The `numpy` reading of the
 inflow script exists only here, and upstream's runner adds three smoke runs
 the release does not carry. A port
 that copies upstream files or
@@ -23,11 +24,11 @@ applies an upstream diff blindly undoes both; the procedure below keeps them.
 | | |
 |---|---|
 | Upstream | `https://github.com/dozzes/open-pic-2.git` |
-| Synced to | `open-pic-2` `main` `06df52fb` (2026-12-19). Upstream `src/` tree: `4859c39166ad2a47d446efdca52f4ee7b11ff590`, unchanged since `71023f39` (2026-12-14, the `src/core` readability cleanup, verified bit-exact upstream: 12 of 12 variants of `tools/refactor_bitexact/deck.lua`, 40 steps) |
-| Verification suite | upstream `main` since the fast-forward to `095355bf`; `9d63304c` adds the runner's reading of `inf`/`nan` grid values and the `build\` binary first, both already in this repository (`7a1c282`, `31fc72d`); `7ac8f6e5` takes the report changes of `31fc72d` upstream; `1f87aa06` the `OpenPicTools.ps1` changes of `31fc72d` and `8a4f0cd9`; `d6c764b4` and `7f10f72f` the runner of `31fc72d` and `b0702cc5`; `79c3c06e` the measurement of `ION_BEAM_UNSTABLE`, carried here in `cf065131`; `2a48c8af` the non-finite check of `Measure-GridMetrics.ps1` of `7a1c282`; `06df52fb` the runner's copying of only the files git keeps, of `c6fc84c6` |
+| Synced to | `open-pic-2` `main` `6a9b4937` (2026-12-19). Upstream `src/` tree: `4859c39166ad2a47d446efdca52f4ee7b11ff590`, unchanged since `71023f39` (2026-12-14, the `src/core` readability cleanup, verified bit-exact upstream: 12 of 12 variants of `tools/refactor_bitexact/deck.lua`, 40 steps) |
+| Verification suite | upstream `main` since the fast-forward to `095355bf`; `9d63304c` adds the runner's reading of `inf`/`nan` grid values and the `build\` binary first, both already in this repository (`7a1c282`, `31fc72d`); `7ac8f6e5` takes the report changes of `31fc72d` upstream; `1f87aa06` the `OpenPicTools.ps1` changes of `31fc72d` and `8a4f0cd9`; `d6c764b4` and `7f10f72f` the runner of `31fc72d` and `b0702cc5`; `79c3c06e` the measurement of `ION_BEAM_UNSTABLE`, carried here in `cf065131`; `2a48c8af` the non-finite check of `Measure-GridMetrics.ps1` of `7a1c282`; `06df52fb` the runner's copying of only the files git keeps, of `c6fc84c6`; `6a9b4937` the report index of every case of the set, of `0ff090c3` |
 | Release `src/` tree | `4d86a8264d5ac3145d4b8dbd09299c71b755875a` (after `ccb3f92`; `31fc72d` does not touch `src/`) |
 
-State of each carried path against upstream `06df52fb`:
+State of each carried path against upstream `6a9b4937`:
 
 | Path | State |
 |---|---|
@@ -57,7 +58,9 @@ runner, and the `ION_BEAM_UNSTABLE` measurement of `79c3c06e` came here in
 `cf065131`. It then moved to `2a48c8af`, which only adds the non-finite
 check of `Measure-GridMetrics.ps1` that the release has had since `7a1c282`,
 and then to `06df52fb`, which only adds the runner's copying of only the files
-git keeps, made in both repositories at once (`c6fc84c6` here).
+git keeps, made in both repositories at once (`c6fc84c6` here), and then to
+`6a9b4937`, which only adds the report index of every case of the set, again
+made in both at once (`0ff090c3` here).
 The 2026-12 pass
 took the whole upstream tree of the carried paths rather than individual
 commits: the groups schema, the resistive and thermal closures, the paired Ohm
@@ -79,7 +82,7 @@ git switch -c sync/op2-<topic>
 #    from the recorded upstream baseline. If either hash differs, update the
 #    tables in this file first.
 git rev-parse HEAD:src           # must print 4d86a826...
-git rev-parse <baseline>:src     # must print 4859c391... for <baseline> = 06df52fb
+git rev-parse <baseline>:src     # must print 4859c391... for <baseline> = 6a9b4937
 
 # 2. What changed upstream in the carried paths.
 git diff --stat <baseline> <new> -- src tests/openpic_tests.cpp tests/fixtures \
@@ -107,7 +110,7 @@ Resolving conflicts in step 3:
   AdjointA2 option, a Pair4 test) is not ported.
 - If upstream changes the checkpoint format, the release format number is
   set by hand: the release is at 5 because its `SolverWorkspace` has no
-  AdjointA2 or Pair4 buffers, while upstream `06df52fb` writes 4.
+  AdjointA2 or Pair4 buffers, while upstream `6a9b4937` writes 4.
 - Changes to `sim/tasks/04_VERIFICATION/` and the verification tools are
   not in step 3; they are ported by hand from the same upstream diff, as
   described in [Verification suite](#verification-suite-31fc72d).
@@ -209,7 +212,7 @@ held it since 2026-12-19. Against upstream it differs in the header of
 | `LINEAR_ALFVEN`, `ION_BEAM_RESONANT`, `HYBRID_CONDITION_H_GT_CWPI` | deleted; upstream deleted them too |
 | `ION_BEAM_UNSTABLE` | upstream `79c3c06e` case. The earlier shortfall of 15.8 % against linear theory came from the open box: the beam injected fresh at −x resets the mode, so the growth over the whole box falls behind. The case reads the growth on the last wavelength before the fresh beam reaches it and compares it with the linear initial-value solution of the same seed: +1.5 % of γ on the upstream run of 2026-12-17. Its header points to `docs/model/` for the theory and says how to run it by hand (about 8 minutes); the runner leaves it out |
 
-The verification tools differ from upstream `06df52fb` as follows:
+The verification tools differ from upstream `6a9b4937` as follows:
 
 | File | Delta |
 |---|---|
@@ -227,7 +230,9 @@ dump restore and the empty stdin of `OpenPicTools.ps1` (`1f87aa06`); the
 runner's verdict through the report or the inflow script, its progress and time
 estimate, cleanup of passed cases and one indented block per case (`d6c764b4`,
 `7f10f72f`); the non-finite check of `Measure-GridMetrics.ps1` (`2a48c8af`); the runner's
-copying of only the files git keeps in a case directory (`06df52fb`).
+copying of only the files git keeps in a case directory (`06df52fb`); the
+report index of every case of the set, with the runner adding the pages of
+the cases it checks itself (`6a9b4937`).
 
 To port a later change of the suite, take `git diff <baseline> <new>` over
 `sim/tasks/04_VERIFICATION` and the tools above and apply it by hand,
