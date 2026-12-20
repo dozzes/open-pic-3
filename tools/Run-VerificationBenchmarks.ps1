@@ -199,8 +199,39 @@ function Select-CheckLines {
     }
 }
 
+# The scripts write UTF-8 (omega, Omega, plus-minus). PowerShell decodes a
+# program's output with [Console]::OutputEncoding, by default the console's
+# OEM code page, which turns those into mojibake, so it reads UTF-8 for the
+# length of the call.
+function Invoke-PythonScript {
+    param(
+        [string]$Python,
+        [string[]]$Arguments
+    )
+
+    $savedEncoding = [Console]::OutputEncoding
+    $savedPythonEncoding = $env:PYTHONIOENCODING
+    try {
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+        $env:PYTHONIOENCODING = "utf-8"
+        $output = @(& $Python @Arguments)
+        $exitCode = $LASTEXITCODE
+    } finally {
+        [Console]::OutputEncoding = $savedEncoding
+        $env:PYTHONIOENCODING = $savedPythonEncoding
+    }
+    return [pscustomobject]@{
+        Output = $output
+        ExitCode = $exitCode
+    }
+}
+
+$python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$reportScript = "tools\make_verification_report.py"
 $results = New-Object System.Collections.Generic.List[object]
 $reportIndex = $null
+# Cases whose page the report has built through their check.
+$reportedCases = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
 $expectedTotal = ($allCases | Measure-Object -Property Seconds -Sum).Sum
 Write-Host ("{0} cases, about {1:N1} min in all (run times of 2026-12-19):" -f $allCases.Count, ($expectedTotal / 60))
@@ -283,7 +314,6 @@ foreach ($caseSpec in $allCases) {
     $hasPythonCheck = $caseSpec.PSObject.Properties.Name -contains "PythonCheck"
     $checkOk = $true
     if ($null -ne $metric -and $metric.Ok -and $hasPythonCheck) {
-        $python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         $checkArgs = @($caseSpec.PythonCheck | ForEach-Object {
             $_.Replace("{RunDir}", $runDir).Replace("{Root}", $VerificationRoot).Replace("{Stamp}", $Stamp).Replace("{Case}", $caseSpec.Name)
         })
@@ -292,22 +322,12 @@ foreach ($caseSpec in $allCases) {
             Write-Host "    CHECK ERROR  python not found on PATH; $($caseSpec.PythonCheck[0]) cannot run"
             $checkOk = $false
         } else {
-            # The scripts write UTF-8 (omega, Omega, plus-minus). PowerShell
-            # decodes a program's output with [Console]::OutputEncoding, by
-            # default the console's OEM code page, which turns those into
-            # mojibake, so it reads UTF-8 for the length of the call.
-            $savedEncoding = [Console]::OutputEncoding
-            $savedPythonEncoding = $env:PYTHONIOENCODING
-            try {
-                [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
-                $env:PYTHONIOENCODING = "utf-8"
-                $checkOutput = @(& $python.Source @checkArgs)
-                $checkOk = ($LASTEXITCODE -eq 0)
-            } finally {
-                [Console]::OutputEncoding = $savedEncoding
-                $env:PYTHONIOENCODING = $savedPythonEncoding
+            $checkRun = Invoke-PythonScript -Python $python.Source -Arguments $checkArgs
+            $checkOk = ($checkRun.ExitCode -eq 0)
+            if ($caseSpec.PythonCheck[0] -eq $reportScript) {
+                [void]$reportedCases.Add($caseSpec.Name)
             }
-            $check = Select-CheckLines -Lines $checkOutput -CaseName $caseSpec.Name
+            $check = Select-CheckLines -Lines $checkRun.Output -CaseName $caseSpec.Name
             if ($check.Index) {
                 $reportIndex = $check.Index
             }
@@ -340,6 +360,43 @@ foreach ($caseSpec in $allCases) {
         Seconds = $seconds
         RunDir = $runDir
     })
+}
+
+# The checks above build the report one case at a time, only for the cases
+# it judges. The pages of the other cases are built now, while their run
+# directories still exist, so that the index lists every case of the set.
+# The verdict stays the runner's; where the report reads a run otherwise,
+# its lines are printed. The report reads only the run directories under
+# 04_VERIFICATION.
+$verificationPrefix = $VerificationRoot.TrimEnd('\') + '\'
+$unreported = @($results | Where-Object {
+        $_.RunDir -and $_.RunDir.StartsWith($verificationPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and
+        -not $reportedCases.Contains($_.Case)
+    } | ForEach-Object { $_.Case })
+if ($unreported.Count -gt 0 -and $null -ne $python) {
+    $reportArgs = @((Join-Path $RepoRoot $reportScript), $VerificationRoot, "--stamp", $Stamp)
+    foreach ($name in $unreported) {
+        $reportArgs += @("--case", $name)
+    }
+    Write-Host ""
+    Write-Host ("Report pages of the other {0} cases ..." -f $unreported.Count)
+    $reportRun = Invoke-PythonScript -Python $python.Source -Arguments $reportArgs
+    $section = ""
+    $disagreements = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $reportRun.Output) {
+        if ($line -match '^== (.+)$') {
+            $section = $Matches[1].Trim()
+        } elseif ($line -match '^index: (.+)$') {
+            $reportIndex = $Matches[1].Trim()
+        } elseif ($line.Trim() -match '^(FAIL|ERROR): ') {
+            $disagreements.Add(("    report {0}: {1}" -f $section, $line.Trim()))
+        }
+    }
+    if ($reportRun.ExitCode -ne 0 -and $disagreements.Count -eq 0) {
+        $disagreements.Add("    report: exit code $($reportRun.ExitCode)")
+        @($reportRun.Output | Select-Object -Last 3) | ForEach-Object { $disagreements.Add("    $_") }
+    }
+    $disagreements | ForEach-Object { Write-Host $_ }
 }
 
 # Passed run directories go only now: the check of whistler-dispersion-fine

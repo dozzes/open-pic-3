@@ -212,9 +212,12 @@ the report's Python packages). The convergence order of
 `whistler-dispersion-fine` is measured against `whistler-dispersion-coarse` of
 the same set, so `-Case` must name both.
 
-The report then measures every case against its criterion and writes an HTML
-page per case (setup, criterion, PASS/FAIL, plots, animations) with an index at
-`sim\tasks\04_VERIFICATION\VV_report_<stamp>\index.html`:
+At the end the runner adds the report pages of the other cases, so the
+report of the set, an HTML page per case (setup, criterion, PASS/FAIL, plots,
+animations), lists all 10 cases in its index at
+`sim\tasks\04_VERIFICATION\VV_report_<stamp>\index.html`. The report script
+builds it again from the run directories, which the runner keeps only with
+`-KeepArtifacts`:
 
 ```text
 python tools\make_verification_report.py sim\tasks\04_VERIFICATION

@@ -20,12 +20,16 @@ Usage:
 
 Defaults: the latest stamp found; out = <root>/VV_report_<stamp>;
 cache = <out>/cache.
+
+The index lists every case built into <out> under the same stamp, also by
+earlier calls: the runner builds the report one case at a time.
 """
 
 import argparse
 import base64
 import html
 import io
+import json
 import re
 import shutil
 import subprocess
@@ -1016,19 +1020,33 @@ def build_case(run, out_dir):
     return verdict
 
 
-def build_index(runs, verdicts, stamp, out_dir):
+def save_entry(run, verdict, out_dir):
+    """Keeps the index row of a case in <out>/entries/<name>.json. The runner
+    builds the report one case at a time, and the index of each call lists
+    the cases of the earlier calls as well."""
+    entries = out_dir / "entries"
+    entries.mkdir(exist_ok=True)
+    entry = {"name": run.name, "kind": verdict.kind, "text": verdict.text,
+             "run_seconds": run.run_seconds, "nodes": f"{run.nodes}"}
+    (entries / f"{run.name}.json").write_text(json.dumps(entry), encoding="utf-8")
+
+
+def build_index(stamp, out_dir):
+    order = list(HANDLERS)
+    entries = [json.loads(p.read_text(encoding="utf-8")) for p in (out_dir / "entries").glob("*.json")]
+    entries.sort(key=lambda e: (order.index(e["name"]) if e["name"] in order else len(order), e["name"]))
     rows = []
-    for run, v in zip(runs, verdicts):
-        rows.append([f"<a href='{run.name}.html'>{run.name}</a>",
-                     f"<span class='{v.kind}'>{KIND_TEXT[v.kind]}</span>",
-                     fmt(run.run_seconds), fmt(f"{run.nodes}"), v.text])
+    for e in entries:
+        rows.append([f"<a href='{e['name']}.html'>{e['name']}</a>",
+                     f"<span class='{e['kind']}'>{KIND_TEXT[e['kind']]}</span>",
+                     fmt(e["run_seconds"]), fmt(e["nodes"]), e["text"]])
     legend = ("<p><b>PASS/FAIL</b>: the case has a quantitative criterion (the runner's or the case's own), "
               "and the run met it or missed it. <b>SMOKE</b>: the runner only checks that the run finished "
               "and its dump can be read; the numbers on the case page are for judging by eye. "
               "<b>ERROR</b>: the run did not finish cleanly, or its page could not be built.</p>")
-    frames = "".join(f"<details><summary>{run.name} — {KIND_TEXT[v.kind]}</summary>"
-                     f"<iframe loading='lazy' src='{run.name}.html'></iframe></details>"
-                     for run, v in zip(runs, verdicts))
+    frames = "".join(f"<details><summary>{e['name']} — {KIND_TEXT[e['kind']]}</summary>"
+                     f"<iframe loading='lazy' src='{e['name']}.html'></iframe></details>"
+                     for e in entries)
     page = (f"<!DOCTYPE html><html lang='en'><meta charset='utf-8'><title>OpenPIC verification {stamp}</title>"
             f"<style>{CSS}</style><h1>OpenPIC verification, run {stamp}</h1>" + legend
             + table_html(rows, ["case", "result", "run time, s", "nodes", "what was checked"])
@@ -1076,8 +1094,9 @@ def main():
         print(f"== {run.name}", flush=True)
         v = build_case(run, out)
         print(f"   {KIND_TEXT[v.kind]}: {v.text}", flush=True)
+        save_entry(run, v, out)
         verdicts.append(v)
-    build_index(runs, verdicts, stamp, out)
+    build_index(stamp, out)
     print(f"index: {out / 'index.html'}")
     # Non-zero when a case failed or could not be measured: the runner
     # takes its verdict on a case from this exit code.

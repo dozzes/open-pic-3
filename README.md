@@ -475,11 +475,13 @@ It checks every case against its criterion: the uniform-equilibrium and div B
 cases itself, the inflow case through `tools/verify_inflow_density.py`, and the
 magnetosonic and whistler cases through the report script below, run on that
 one case. It therefore needs the report's Python packages.
-An HTML report of the latest set of runs, with a description of each case, its
-criterion, the PASS/FAIL verdict, plots and animations, is written to
+At the end the runner adds the report pages of the other cases, so the HTML
+report of the set, with a description of each case, its criterion, the
+PASS/FAIL verdict, plots and animations, lists all 10 cases in
 `sim\tasks\04_VERIFICATION\VV_report_<stamp>\index.html`
 (needs Python with numpy, scipy, pandas, matplotlib and Pillow, and `7z` in PATH
-if the runs packed their dumps):
+if the runs packed their dumps). The command below builds it again from the
+run directories, which the runner keeps only with `-KeepArtifacts`:
 
 ```text
 python tools\make_verification_report.py sim\tasks\04_VERIFICATION
